@@ -1,0 +1,54 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "splash-screen-studio"
+dynamic = ["version"]
+description = "Splash-Videos für qt_splash herstellen: PNG-Sequenz → WebP, Fläche verfolgen, Text auf die Fläche rechnen"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "lCRAMl" }]
+# qt-splash ohne URL: Die Entwicklungsumgebung hat es editierbar installiert, eine URL würde
+# es durch eine Kopie aus git ersetzen. Frisch installieren: siehe requirements.txt.
+dependencies = [
+    "PyQt6>=6.5",
+    "qt-splash>=1.1",
+    "numpy>=1.24",
+    "opencv-python>=4.8",
+    "Pillow>=10",
+    "scipy>=1.10",
+]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Framework :: PyQt",
+    "Environment :: Win32 (MS Windows)",
+    "Topic :: Multimedia :: Video",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8", "pytest-qt>=4.4"]
+
+[project.gui-scripts]
+splash-studio = "splash_studio.app:main"
+
+[project.scripts]
+splash-bake = "splash_studio.bake.overlay:main"
+splash-bake-preview = "splash_studio.bake.preview:main"
+splash-convert = "splash_studio.convert:main"
+splash-make-project = "splash_studio.make_project:main"
+
+[project.urls]
+Repository = "https://github.com/lCRAMl/SplashScreenStudio"
+
+[tool.setuptools.dynamic]
+version = { attr = "splash_studio.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+splash_studio = ["bake/fonts/*/*.ttf", "bake/fonts/*/OFL.txt"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

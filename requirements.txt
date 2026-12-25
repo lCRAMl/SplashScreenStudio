@@ -1,0 +1,6 @@
+# Frisch installieren (ohne die Nachbarprojekte):
+#   pip install -r requirements.txt
+#   pip install -e ".[test]"
+# Für die Entwicklung danach die Nachbarprojekte editierbar darüber installieren:
+#   pip install -e ..\SplashScreenPython
+qt-splash @ git+https://github.com/lCRAMl/SplashScreenPython.git

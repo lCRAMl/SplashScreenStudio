@@ -1,0 +1,12 @@
+# Python / Build
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+
+# Werkstatt: PNG-Sequenzen, Videos, Projekte – fertige Videos gehören ins jeweilige Programm
+/assets/
