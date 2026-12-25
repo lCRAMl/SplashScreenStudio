@@ -14,6 +14,7 @@ import numpy as np
 from qt_splash.project import SplashProject
 from .analysis import Suggestions, SurfaceAnalysis
 from .render import Look
+from .surface import SurfaceShape
 from .text import TextLayout, TextSpec
 
 MIN_LEGIBLE_PX = 8.0     # Versalhöhe der kleinsten Zeile im kleinsten Frame
@@ -30,8 +31,16 @@ def look(project: SplashProject) -> Look | None:
     return Look.from_dict(data) if data else None
 
 
-def with_settings(project: SplashProject, spec: TextSpec, look_: Look) -> SplashProject:
+def shape(project: SplashProject) -> SurfaceShape:
+    """Form der Fläche (Abschnitt ``shape``); ohne Angabe flach."""
+    return SurfaceShape.from_dict(project.sections.get("shape"))
+
+
+def with_settings(project: SplashProject, spec: TextSpec, look_: Look,
+                  shape_: SurfaceShape | None = None) -> SplashProject:
     sections = {**project.sections, "text": spec.to_dict(), "look": look_.to_dict()}
+    if shape_ is not None:
+        sections["shape"] = shape_.to_dict()
     return replace(project, sections=sections)
 
 

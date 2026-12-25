@@ -30,6 +30,7 @@ import numpy as np
 
 from .fonts import suggest_font
 from .frames import FrameCrop
+from .surface import SurfaceShape, SurfaceWarp, estimate_focal, metric_aspect
 from .text import canvas_size
 
 ANALYSIS_HEIGHT = 128                         # Flächenhöhe der Analyse-Leinwand in px
@@ -42,14 +43,6 @@ LUMA = np.float32([0.299, 0.587, 0.114])
 Progress = Callable[[str, int, int], None]
 
 
-def canvas_corners(size: tuple[int, int]) -> np.ndarray:
-    w, h = size
-    return np.float32([(0, 0), (w, 0), (w, h), (0, h)])
-
-
-def surface_homography(quad: np.ndarray, size: tuple[int, int]) -> np.ndarray:
-    """Leinwand der Größe ``size`` → Bildpixel des Vierecks ``quad``."""
-    return cv2.getPerspectiveTransform(canvas_corners(size), np.float32(quad))
 
 
 def _edge_lengths(quad: np.ndarray) -> tuple[float, float, float, float]:
@@ -83,14 +76,13 @@ def _quad_mask(shape: tuple[int, int], quad: np.ndarray, shrink: float = 0.0) ->
     return mask.astype(bool)
 
 
-def _rectify(crop: FrameCrop, size: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
-    """Ausschnitt → Leinwand der Fläche (RGB 0..1, gültig-Maske)."""
+def _rectify(crop: FrameCrop, warp: SurfaceWarp, size: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
+    """Ausschnitt → Leinwand der Fläche (RGB 0..1, gültig-Maske) – entzerrt bzw. abgewickelt."""
     rgba = crop.rgba
     scale = np.mean(_edge_lengths(crop.local_quad)[1::2]) / size[1]
     if scale > 1.5:  # stark verkleinern: vorher glätten, sonst Treppen
         rgba = cv2.GaussianBlur(rgba, (0, 0), 0.4 * scale)
-    inv = np.linalg.inv(surface_homography(crop.local_quad, size))
-    out = cv2.warpPerspective(rgba, inv, size, flags=cv2.INTER_LINEAR, borderValue=(0, 0, 0, 0))
+    out = warp.from_crop(rgba, size, border=(0, 0, 0, 0))
     return out[..., :3].astype(np.float32) / 255, out[..., 3] > 250
 
 
@@ -201,18 +193,42 @@ class SurfaceAnalysis:
     blur_equivalent: np.ndarray    # (n,) gemessene Gesamt-Unschärfe inkl. Bewegung (σ, px)
     shutter: float                 # sichtbarer Anteil der Bewegung als Verwischung (0..0,75)
     noise: np.ndarray              # (n,) Rauschen σ (0..1)
+    shape: SurfaceShape = SurfaceShape()   # flach oder gebogen
+    focal: float = 0.0             # Brennweite (px), bei gebogener Fläche geschätzt oder vorgegeben
+    frame_size: tuple[int, int] = (0, 0)
 
     @property
     def frame_count(self) -> int:
         return len(self.surface_px)
 
+    def warp(self, crop: FrameCrop) -> SurfaceWarp:
+        """Abbildung Leinwand ↔ Ausschnitt für diesen Frame (bezogen auf die Analyse-Leinwand)."""
+        return SurfaceWarp(crop.quad, crop.origin, crop.crop_size, self.size, self.shape,
+                           focal=self.focal, frame_size=self.frame_size or crop.frame_size)
 
-def analyse(crops: Sequence[FrameCrop], *, height: int = ANALYSIS_HEIGHT, progress: Progress | None = None) -> SurfaceAnalysis:
+
+def analyse(
+    crops: Sequence[FrameCrop],
+    *,
+    shape: SurfaceShape | None = None,
+    height: int = ANALYSIS_HEIGHT,
+    progress: Progress | None = None,
+) -> SurfaceAnalysis:
+    """Misst die Fläche über alle Frames. ``shape``: flach (Standard) oder gebogen."""
     n = len(crops)
+    shape = shape or SurfaceShape()
     quads = np.array([c.quad for c in crops])
-    aspect = surface_aspect(quads)
+    frame_size = crops[0].frame_size if n else (0, 0)
+    if not frame_size[0]:              # ohne Angabe: Bild so groß wie die Vierecke reichen
+        frame_size = tuple(int(v) for v in np.ceil(quads.reshape(-1, 2).max(axis=0) * 1.1))
+    focal = shape.focal or (estimate_focal(quads, frame_size) if shape.curved else 0.0)
+    # gebogen: Sehne perspektivisch richtig aus der Brennweite, dann abgewickelt
+    chord = metric_aspect(quads, focal, frame_size) if shape.curved else surface_aspect(quads)
+    aspect = shape.unrolled_aspect(chord)
     size = canvas_size(aspect, height)
     w, h = size
+    warps = [SurfaceWarp(c.quad, c.origin, c.crop_size, size, shape, focal=focal, frame_size=frame_size)
+             for c in crops]
 
     def report(stage: str, i: int) -> None:
         if progress is not None:
@@ -221,7 +237,7 @@ def analyse(crops: Sequence[FrameCrop], *, height: int = ANALYSIS_HEIGHT, progre
     rect = np.empty((n, h, w, 3), np.float32)
     valid = np.empty((n, h, w), bool)
     for i, crop in enumerate(crops):
-        rect[i], valid[i] = _rectify(crop, size)
+        rect[i], valid[i] = _rectify(crop, warps[i], size)
         report("Fläche entzerren", i + 1)
 
     stack = np.where(valid[..., None], rect, np.nan)
@@ -243,7 +259,7 @@ def analyse(crops: Sequence[FrameCrop], *, height: int = ANALYSIS_HEIGHT, progre
     gloss = float(np.median(light.std(axis=0) / np.maximum(light.mean(axis=0), 1e-3)))
 
     surface_px = np.array([np.mean(_edge_lengths(q)[1::2]) for q in quads])
-    centers = np.array([cv2.perspectiveTransform(np.float32([[(w / 2, h / 2)]]), surface_homography(q, size))[0, 0] for q in quads])
+    centers = np.array([warp.forward(np.array([w / 2, h / 2])) + warp.origin for warp in warps])
     motion = np.gradient(centers, axis=0) if n > 1 else np.zeros((n, 2))
 
     raw_noise = np.array([_noise_sigma(c) for c in crops]) if n else np.zeros(0)
@@ -280,7 +296,7 @@ def analyse(crops: Sequence[FrameCrop], *, height: int = ANALYSIS_HEIGHT, progre
     return SurfaceAnalysis(
         size=size, aspect=aspect, clean=clean, light=light, gloss=gloss, surface_px=surface_px,
         motion=motion, sharpest=sharpest, blur_sigma=blur_sigma, blur_equivalent=equivalent,
-        shutter=shutter, noise=noise,
+        shutter=shutter, noise=noise, shape=shape, focal=focal, frame_size=frame_size,
     )
 
 

@@ -134,6 +134,8 @@ class MainWindow(QMainWindow):
         self._restore_window()
         self.model.changed.connect(self._refresh)
         self.model.changed.connect(self._schedule_preview)
+        # Fläche geändert ohne neues Tracking (z. B. Krümmung): bei offenem Tab neu messen
+        self.model.changed.connect(lambda: self.tracking_running() or self._ensure_analysis())
         self.model.tracking_needed.connect(self._schedule_tracking)
         self.model.dirty_changed.connect(lambda _: self._update_title())
         self.rescan_media()
@@ -309,6 +311,34 @@ class MainWindow(QMainWindow):
         self.next_unsure_btn.clicked.connect(self.jump_to_unsure)
         form.addRow("", self.next_unsure_btn)
         layout.addWidget(track)
+
+        shape_box = controls.GroupBox("Form der Fläche")
+        shape_form = controls.form(shape_box)
+        self.curvature_spin = controls.DoubleSpinBox()
+        self.curvature_spin.setRange(-300, 300)
+        self.curvature_spin.setSingleStep(5)
+        self.curvature_spin.setDecimals(0)
+        self.curvature_spin.setSuffix(" °")
+        self.curvature_spin.setToolTip(
+            "Wie weit die Fläche um einen Zylinder läuft (Achse senkrecht, wie ein Schild um einen runden "
+            "Sockel). 0 = flach, > 0 gewölbt zum Betrachter, < 0 hohl. Die vier Ecken bleiben, wo sie sind."
+        )
+        self.focal_spin = controls.SpinBox()
+        self.focal_spin.setRange(0, 50_000)
+        self.focal_spin.setSingleStep(50)
+        self.focal_spin.setSuffix(" px")
+        self.focal_spin.setSpecialValueText("automatisch")
+        self.focal_spin.setToolTip("Brennweite in Pixeln des Videos; automatisch = aus den Vierecken geschätzt")
+        for spin in (self.curvature_spin, self.focal_spin):
+            spin.valueChanged.connect(self._shape_edited)
+        shape_form.addRow("Krümmung:", self.curvature_spin)
+        shape_form.addRow("Brennweite:", self.focal_spin)
+        self.shape_label = QLabel("–")
+        self.shape_label.setWordWrap(True)
+        shape_form.addRow("", self.shape_label)
+        shape_form.addRow(_hint("Gebogen: Die gestrichelten Linien müssen den Kanten der Fläche folgen – "
+                                "Krümmung so lange ändern, bis Ober- und Unterkante passen."))
+        layout.addWidget(shape_box)
 
         anchor = controls.GroupBox("Laufzeit-Text (Start ohne Build)")
         anchor_layout = QVBoxLayout(anchor)
@@ -599,6 +629,11 @@ class MainWindow(QMainWindow):
         self.progress.setMaximum(max(total, 1))
         self.progress.setValue(done)
 
+    def _shape_edited(self) -> None:
+        from splash_studio.bake.surface import SurfaceShape
+
+        self.model.set_shape(SurfaceShape(self.curvature_spin.value(), float(self.focal_spin.value())))
+
     def _apply_tracking_options(self) -> None:
         self.model.set_tracking_options(self.radius_spin.value(), self.search_spin.value())
 
@@ -683,7 +718,8 @@ class MainWindow(QMainWindow):
         self._renderer = None
         a, sug = analysis, suggestions
         lines = [
-            f"{sug.material} · Seitenverhältnis {a.aspect:.2f} · Glanz {a.gloss:.2f}",
+            f"{sug.material} · Seitenverhältnis {a.aspect:.2f} · Glanz {a.gloss:.2f}"
+            + (f" · gebogen {a.shape.curvature:.0f}°, Brennweite {a.focal:.0f} px" if a.shape.curved else ""),
             f"Unschärfe {a.blur_equivalent.min():.1f}–{a.blur_equivalent.max():.1f} px · Verschluss {a.shutter:.2f}"
             f" · Rauschen bis {a.noise.max() * 255:.1f}/255",
             f"Vorschlag: {TECHNIQUES[sug.technique]}, Farbe {sug.color}, Schrift {sug.font}, Licht von {sug.light_from:.0f}°",
@@ -1032,6 +1068,20 @@ class MainWindow(QMainWindow):
             state = "–"
         self.track_state.setText(state)
         self.next_unsure_btn.setEnabled(bool(unsure))
+        shape = model.shape
+        for spin, value in ((self.curvature_spin, shape.curvature), (self.focal_spin, int(round(shape.focal)))):
+            if spin.value() != value:
+                spin.blockSignals(True)
+                spin.setValue(value)
+                spin.blockSignals(False)
+        geometry = model.geometry()
+        if geometry is None:
+            self.shape_label.setText("–")
+        elif shape.curved:
+            source = "vorgegeben" if shape.focal else "geschätzt"
+            self.shape_label.setText(f"gebogen · abgewickelt {geometry[0]:.2f} : 1 · Brennweite {geometry[1]:.0f} px ({source})")
+        else:
+            self.shape_label.setText(f"flach · Seitenverhältnis {geometry[0]:.2f} : 1")
         self.anchor_label.setText(
             f"Anker: {anchor_text(model.anchor)} · Umschalt + Ziehen im Bild verschiebt ihn. "
             "Nur für den Start ohne Build; mit gerechnetem Overlay steht der Text auf der Fläche."

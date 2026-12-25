@@ -24,7 +24,9 @@ from qt_splash import (
     project_path,
     sidecar_path,
 )
-from qt_splash.project import is_convex
+from qt_splash.project import is_convex, quad_point
+
+from splash_studio.bake.surface import OUTSIDE, SurfaceShape, estimate_focal, frame_warp, metric_aspect
 
 CORNER_NAMES = ("oben links", "oben rechts", "unten rechts", "unten links")
 
@@ -65,6 +67,7 @@ class StudioModel(QObject):
         self.surface_version = 0                           # zählt jede Änderung der Fläche (für die Analyse)
         self.preview_text: dict[str, Any] = {}             # Beispieltext der Vorschau (Abschnitt editor)
         self._smoothed: np.ndarray | None = None
+        self._geometry: tuple[int, float, float] | None = None   # (surface_version, Seitenverhältnis, Brennweite)
 
     # -- Abfragen -------------------------------------------------------------------
 
@@ -223,6 +226,74 @@ class StudioModel(QObject):
         if self.sections.get(name) != data:
             self.sections[name] = data
             self._set_dirty(True)
+
+    # -- Form der Fläche -------------------------------------------------------------
+
+    @property
+    def shape(self) -> SurfaceShape:
+        try:
+            return SurfaceShape.from_dict(self.sections.get("shape"))
+        except (TypeError, ValueError):
+            return SurfaceShape()
+
+    def set_shape(self, shape: SurfaceShape) -> None:
+        """Krümmung/Brennweite ändern – zählt als Änderung der Fläche (Analyse läuft neu)."""
+        data = shape.to_dict() if (shape.curved or shape.focal) else None
+        if data == self.sections.get("shape"):
+            return
+        if data is None:
+            self.sections.pop("shape", None)
+        else:
+            self.sections["shape"] = data
+        self._touch()
+
+    def geometry(self) -> tuple[float, float] | None:
+        """(abgewickeltes Seitenverhältnis, Brennweite) aus allen Frames; None ohne Fläche."""
+        quads = self.quads()
+        if quads is None:
+            return None
+        if self._geometry is None or self._geometry[0] != self.surface_version:
+            from splash_studio.bake.analysis import surface_aspect
+
+            shape = self.shape
+            focal = shape.focal or estimate_focal(quads, self.source_size)
+            chord = metric_aspect(quads, focal, self.source_size) if shape.curved else surface_aspect(quads)
+            self._geometry = (self.surface_version, shape.unrolled_aspect(chord), focal)
+        return self._geometry[1], self._geometry[2]
+
+    def _warp(self, frame: int):  # noqa: ANN202 – SurfaceWarp | None
+        quad, geometry = self.quad(frame), self.geometry()
+        if quad is None or geometry is None:
+            return None
+        aspect, focal = geometry
+        return frame_warp(quad, (aspect * 100.0, 100.0), self.shape, focal=focal, frame_size=self.source_size)
+
+    def uv_to_image(self, frame: int, uv: np.ndarray) -> np.ndarray | None:
+        """Flächen-Koordinaten (…, 2; 0..1, bei gebogener Fläche abgewickelt) → Bildpunkte (px)."""
+        uv = np.asarray(uv, dtype=float)
+        quad = self.quad(frame)
+        if quad is None:
+            return None
+        if not self.shape.curved:
+            corners = [tuple(p) for p in quad]
+            return np.array([quad_point(corners, u, v) for u, v in uv.reshape(-1, 2)]).reshape(uv.shape)
+        warp = self._warp(frame)
+        if warp is None:
+            return None
+        return warp.forward(uv * warp.size)
+
+    def image_to_uv(self, frame: int, point: tuple[float, float]) -> tuple[float, float] | None:
+        """Bildpunkt → Flächen-Koordinaten; None, wenn er nicht auf der (gebogenen) Fläche liegt."""
+        quad = self.quad(frame)
+        if quad is None:
+            return None
+        if not self.shape.curved:
+            return core.to_surface(quad, point)
+        warp = self._warp(frame)
+        canvas = warp.inverse(np.array([point], dtype=float))[0]
+        if canvas[0] <= OUTSIDE / 2:
+            return None
+        return float(canvas[0] / warp.size[0]), float(canvas[1] / warp.size[1])
 
     def set_preview_text(self, sample: dict[str, Any]) -> None:
         if sample != self.preview_text:

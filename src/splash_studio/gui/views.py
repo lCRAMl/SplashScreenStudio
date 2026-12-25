@@ -136,12 +136,38 @@ class FrameView(QWidget):
         return self._preview is not None and self._preview[0] == self.model.current
 
     def zone_points(self) -> list[QPointF] | None:
-        quad = self.model.quad(self.model.current)
-        if quad is None or self.zone is None:
+        """Ecken der Text-Zone in der Ansicht (bei gebogener Fläche auf dem Zylinder)."""
+        if self.zone is None:
             return None
         u0, v0, u1, v1 = self.zone
-        corners = [tuple(p) for p in quad]
-        return [self.to_view(quad_point(corners, u, v)) for u, v in ((u0, v0), (u1, v0), (u1, v1), (u0, v1))]
+        points = self.model.uv_to_image(self.model.current, np.array([(u0, v0), (u1, v0), (u1, v1), (u0, v1)]))
+        return None if points is None else [self.to_view(p) for p in points]
+
+    def outline(self, u0: float, v0: float, u1: float, v1: float, steps: int = 24) -> QPolygonF | None:
+        """Rand eines Rechtecks in Flächen-Koordinaten – auf gebogener Fläche als Kurve."""
+        s = np.linspace(0, 1, steps)
+        top = np.stack([u0 + (u1 - u0) * s, np.full(steps, v0)], axis=1)
+        right = np.stack([np.full(steps, u1), v0 + (v1 - v0) * s], axis=1)
+        bottom = top[::-1].copy()
+        bottom[:, 1] = v1
+        left = right[::-1].copy()
+        left[:, 0] = u0
+        points = self.model.uv_to_image(self.model.current, np.concatenate([top, right, bottom, left]))
+        return None if points is None else QPolygonF([self.to_view(p) for p in points])
+
+    def _grid_lines(self) -> list[QPolygonF]:
+        """Hilfslinien auf gebogener Fläche: Zum Einpassen müssen sie den Kanten des Schilds folgen."""
+        lines = []
+        s = np.linspace(0, 1, 24)
+        for u in (0.25, 0.5, 0.75):
+            pts = self.model.uv_to_image(self.model.current, np.stack([np.full_like(s, u), s], axis=1))
+            if pts is not None:
+                lines.append(QPolygonF([self.to_view(p) for p in pts]))
+        for v in (0.25, 0.5, 0.75):
+            pts = self.model.uv_to_image(self.model.current, np.stack([s, np.full_like(s, v)], axis=1))
+            if pts is not None:
+                lines.append(QPolygonF([self.to_view(p) for p in pts]))
+        return lines
 
     def zone_handle_at(self, pos: QPointF) -> int | None:
         if not self.look_mode:
@@ -204,8 +230,14 @@ class FrameView(QWidget):
         fill.setAlpha(28)
         painter.setPen(QPen(color, 1.6))
         painter.setBrush(fill)
-        painter.drawPolygon(QPolygonF(points))
+        curved = model.shape.curved
+        outline = self.outline(0, 0, 1, 1) if curved else None
+        painter.drawPolygon(outline if outline is not None else QPolygonF(points))
         painter.setBrush(Qt.BrushStyle.NoBrush)
+        if curved:
+            painter.setPen(QPen(QColor(color.red(), color.green(), color.blue(), 150), 1, Qt.PenStyle.DashLine))
+            for line in self._grid_lines():
+                painter.drawPolyline(line)
 
         # Fangbereich der Vorlage um jede Ecke (wie groß der Ausschnitt fürs Tracking ist)
         r = model.radius * self.scale()
@@ -230,12 +262,14 @@ class FrameView(QWidget):
     def _paint_look(self, painter: QPainter, quad: np.ndarray) -> None:
         """Im Tab „Text & Look“: Fläche dezent, Zone mit Ecken zum Ziehen."""
         painter.setPen(QPen(QColor(88, 166, 255, 110), 1))
-        painter.drawPolygon(QPolygonF([self.to_view(p) for p in quad]))
+        plate = self.outline(0, 0, 1, 1) if self.model.shape.curved else None
+        painter.drawPolygon(plate if plate is not None else QPolygonF([self.to_view(p) for p in quad]))
         points = self.zone_points()
         if points is None:
             return
         painter.setPen(QPen(COLOR_ANCHOR, 1.2, Qt.PenStyle.DashLine))
-        painter.drawPolygon(QPolygonF(points))
+        zone = self.outline(*self.zone) if self.model.shape.curved else None
+        painter.drawPolygon(zone if zone is not None else QPolygonF(points))
         painter.setPen(QPen(QColor(0, 0, 0, 200), 1))
         painter.setBrush(COLOR_ANCHOR)
         for p in points:
@@ -348,7 +382,9 @@ class FrameView(QWidget):
         quad = self.model.quad(self.model.current)
         if quad is None or self.zone is None:
             return
-        u, v = core.to_surface(quad, self.to_source(pos, clamp=False))
+        point = self.to_source(pos, clamp=False)
+        uv = self.model.image_to_uv(self.model.current, point)
+        u, v = uv if uv is not None else core.to_surface(quad, point)   # neben der gebogenen Fläche: flach genähert
         u, v = float(np.clip(u, 0, 1)), float(np.clip(v, 0, 1))
         u0, v0, u1, v1 = self.zone
         gap = 0.05

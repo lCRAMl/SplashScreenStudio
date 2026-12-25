@@ -1,16 +1,24 @@
 """Text für die Fläche: Inhalt wie im Splash, Einstellungen und automatisches Einpassen.
 
 Gerechnet wird auf einer „Leinwand“ in Flächen-Koordinaten: (0, 0) = erste Ecke
-der Fläche, (Breite, Höhe) = dritte Ecke. Die Leinwand ist höher aufgelöst als
-die Fläche im Video, damit die Schrift beim Verzerren in jeden Frame sauber bleibt.
+der Fläche, (Breite, Höhe) = dritte Ecke (bei gebogener Fläche: abgewickelt).
+Die Leinwand ist höher aufgelöst als die Fläche im Video, damit die Schrift beim
+Verzerren in jeden Frame sauber bleibt.
+
+Der Textblock lässt sich auf der Fläche drehen (``rotation``) und in die Tiefe
+kippen (``tilt``, um die waagerechte Achse durch die Mitte der Zone, wie liegende
+Schrift). Beides wirkt nach dem Einpassen: Die Schrift wird gesetzt, als stünde
+sie gerade in der Zone, und dann gedreht und gekippt.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields
+import math
 from typing import Any
 
+import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
@@ -57,6 +65,8 @@ class TextSpec:
     align: str = "center"
     vertical: str = "center"
     uppercase: bool = False
+    rotation: float = 0.0                   # Grad, im Uhrzeigersinn, um die Mitte der Zone
+    tilt: float = 0.0                       # Grad, in die Tiefe gekippt: > 0 Oberkante vom Betrachter weg
 
     def __post_init__(self) -> None:
         u0, v0, u1, v1 = self.area
@@ -70,6 +80,8 @@ class TextSpec:
             raise ValueError(f"vertical muss eines von {VERTICALS} sein")
         if not self.font:
             raise ValueError("font fehlt")
+        if not -80 <= self.tilt <= 80:
+            raise ValueError("tilt muss zwischen −80 und 80 Grad liegen")
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -103,9 +115,20 @@ class TextLayout:
     title_px: float
     lines: list[LineBox] = field(default_factory=list)
     fits: bool = True                        # False: selbst in kleinster Größe zu lang
+    transform: np.ndarray = field(default_factory=lambda: np.eye(3))   # gesetzt → gedreht/gekippt
 
     def link_box(self) -> tuple[float, float, float, float] | None:
+        """Link-Zeile, wie gesetzt (vor Drehen und Kippen)."""
         return next((line.box for line in self.lines if line.role == "link"), None)
+
+    def link_corners(self) -> np.ndarray | None:
+        """Vier Ecken der Link-Zeile auf der Leinwand – gedreht und gekippt wie die Schrift."""
+        box = self.link_box()
+        if box is None:
+            return None
+        x0, y0, x1, y1 = box
+        corners = np.float32([[(x0, y0), (x1, y0), (x1, y1), (x0, y1)]])
+        return cv2.perspectiveTransform(corners, np.float32(self.transform))[0].astype(float)
 
     def body_px(self) -> float:
         sizes = [line.size_px for line in self.lines if line.role != "title"]
@@ -135,6 +158,24 @@ def _measure(entries: Sequence[tuple[str, str]], spec: TextSpec, title_px: float
         rows.append((text, role, size, font, tracking, _line_width(font, text, tracking), ascent + descent))
     height = sum(r[6] for r in rows) + sum(r[6] * (spec.line_spacing - 1) for r in rows[:-1])
     return rows, max(r[5] for r in rows), height
+
+
+def text_transform(spec: TextSpec, size: tuple[int, int]) -> np.ndarray:
+    """Leinwand → Leinwand: kippen (Oberkante in die Tiefe), dann drehen, um die Mitte der Zone.
+
+    Kippen wie mit einer Kamera, die senkrecht auf die Fläche schaut, im Abstand
+    einer Zonendiagonale: Die Schrift wird oben schmaler und niedriger, unten breiter.
+    """
+    width, height = size
+    u0, v0, u1, v1 = spec.area
+    cx, cy = (u0 + u1) / 2 * width, (v0 + v1) / 2 * height
+    distance = math.hypot((u1 - u0) * width, (v1 - v0) * height)
+    a, r = math.radians(spec.tilt), math.radians(spec.rotation)
+    to_center = np.array([[1, 0, -cx], [0, 1, -cy], [0, 0, 1]], dtype=float)
+    back = np.array([[1, 0, cx], [0, 1, cy], [0, 0, 1]], dtype=float)
+    tilt = np.array([[1, 0, 0], [0, math.cos(a), 0], [0, -math.sin(a) / distance, 1]], dtype=float)
+    turn = np.array([[math.cos(r), -math.sin(r), 0], [math.sin(r), math.cos(r), 0], [0, 0, 1]], dtype=float)
+    return back @ turn @ tilt @ to_center
 
 
 def canvas_size(aspect: float, height: int) -> tuple[int, int]:
@@ -188,7 +229,11 @@ def layout_text(content: TextContent, spec: TextSpec, size: tuple[int, int]) -> 
         lines.append(LineBox(text, role, px, (x, top, x + line_w, top + line_h)))
         top += line_h * spec.line_spacing
     mask = np.asarray(image, np.float32) / 255
-    return TextLayout(size, mask, low, lines, fits=ok)
+    transform = np.eye(3)
+    if spec.rotation or spec.tilt:
+        transform = text_transform(spec, size)
+        mask = cv2.warpPerspective(mask, transform, size, flags=cv2.INTER_LINEAR, borderValue=0)
+    return TextLayout(size, mask, low, lines, fits=ok, transform=transform)
 
 
 def known_fonts() -> list[str]:

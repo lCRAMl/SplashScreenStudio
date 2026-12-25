@@ -18,8 +18,9 @@ import cv2
 import numpy as np
 from PyQt6.QtGui import QColor
 
-from .analysis import LUMA, SurfaceAnalysis, motion_kernel, surface_homography
+from .analysis import LUMA, SurfaceAnalysis, motion_kernel
 from .frames import FrameCrop
+from .surface import SurfaceWarp
 from .text import TextContent, TextLayout, TextSpec, canvas_size, layout_text
 
 TECHNIQUES: dict[str, str] = {
@@ -128,27 +129,23 @@ class SurfaceRenderer:
         self.tint = (0.5 + 0.5 * median / max(float(median.max()), 1e-3)).astype(np.float32)
         self.light = _light_vector(look.light_from, look.light_height)
         self.color = look.rgb()
-        aw, ah = self.analysis.size
-        self.analysis_to_canvas = np.diag([self.size[0] / aw, self.size[1] / ah, 1.0])
 
     # -- pro Frame --------------------------------------------------------------------
 
     def render(self, crop: FrameCrop) -> RenderedFrame:
         a, look, i = self.analysis, self.look, crop.index
         h, w = crop.rgba.shape[:2]
-        H = surface_homography(crop.local_quad, self.size)
+        surface = a.warp(crop)              # flach: Homographie, gebogen: über den Zylinder
         # Verkleinern ohne Treppen: Leinwand vorher passend weichzeichnen
         scale = self.size[1] / max(a.surface_px[i], 1e-6)
         aa = 0.5 * math.sqrt(max(scale * scale - 1, 0.0))
 
         def warp(m: np.ndarray, border: float = 0.0) -> np.ndarray:
-            return cv2.warpPerspective(_blur(m, aa), H, (w, h), flags=cv2.INTER_LINEAR, borderValue=border)
+            return surface.to_crop(_blur(m, aa), border)
 
         gx, gy = warp(self.gx), warp(self.gy)
         # Drehung der Fläche im Bild: Richtung der Leinwand-x-Achse in der Flächenmitte
-        cx, cy = self.size[0] / 2, self.size[1] / 2
-        p0, p1 = cv2.perspectiveTransform(np.float32([[(cx, cy), (cx + 1, cy)]]), H)[0]
-        theta = math.atan2(float(p1[1] - p0[1]), float(p1[0] - p0[0]))
+        theta = surface.direction()
         c, s = math.cos(theta), math.sin(theta)
         gx, gy = c * gx - s * gy, s * gx + c * gy
         k = 2.0 * look.depth
@@ -156,8 +153,7 @@ class SurfaceRenderer:
         norm = np.sqrt(nx * nx + ny * ny + 1)
         shade = (nx * self.light[0] + ny * self.light[1] + nz * self.light[2]) / norm - self.light[2]
 
-        Ha = H @ self.analysis_to_canvas
-        gain = cv2.warpPerspective(a.light[i], Ha, (w, h), flags=cv2.INTER_LINEAR, borderValue=1.0)
+        gain = surface.to_crop(a.light[i], border=1.0)
         base = crop.rgba[..., :3].astype(np.float32) / 255
         out = self._compose(base, warp, shade, gain)
 
@@ -172,14 +168,14 @@ class SurfaceRenderer:
             effect += (rng.normal(0, a.noise[i] * look.grain, (h, w)).astype(np.float32) * touched)[..., None]
         occluded = 0.0
         if look.occlusion:
-            occ = occlusion_mask(crop, a.clean, Ha, gain)
+            occ = occlusion_mask(crop, a.clean, surface, gain)
             text = touched.sum()
             occluded = float((occ * touched).sum() / text) if text else 0.0
             effect *= (1 - occ)[..., None]
 
         rgba = crop.rgba.copy()
         rgba[..., :3] = (np.clip(base + effect, 0, 1) * 255 + 0.5).astype(np.uint8)
-        return RenderedFrame(i, crop.origin, rgba, self._link_quad(H, crop.origin), occluded)
+        return RenderedFrame(i, crop.origin, rgba, self._link_quad(surface), occluded)
 
     def _compose(self, base: np.ndarray, warp, shade: np.ndarray, gain: np.ndarray) -> np.ndarray:
         look, t = self.look, self.look.technique
@@ -214,13 +210,13 @@ class SurfaceRenderer:
         out = out * (1 - 0.55 * d * dark)
         return 1 - (1 - out) * (1 - 0.3 * d * lit)
 
-    def _link_quad(self, H: np.ndarray, origin: tuple[int, int]) -> np.ndarray | None:
-        box = self.layout.link_box()
-        if box is None:
+    def _link_quad(self, surface: SurfaceWarp) -> np.ndarray | None:
+        """Link-Zeile im Frame (px, absolut) – gedreht/gekippt wie die Schrift, über die Fläche abgebildet."""
+        corners = self.layout.link_corners()
+        if corners is None:
             return None
-        x0, y0, x1, y1 = box
-        corners = np.float32([[(x0, y0), (x1, y0), (x1, y1), (x0, y1)]])
-        return cv2.perspectiveTransform(corners, H)[0].astype(float) + np.asarray(origin, dtype=float)
+        canvas = corners * (surface.size[0] / self.size[0], surface.size[1] / self.size[1])
+        return surface.forward(canvas) + surface.origin
 
 
 HUE_LIMIT = 20.0        # Grad Farbton-Unterschied, ab dem etwas vor der Fläche liegt
@@ -228,7 +224,7 @@ MIN_CHROMA = 8.0        # darunter ist der Farbton nicht messbar (grau, sehr dun
 CHROMA_JUMP = 25.0      # weiße/graue Dinge auf farbiger Fläche (Fingernagel auf Goldkarte)
 
 
-def occlusion_mask(crop: FrameCrop, clean: np.ndarray, analysis_to_crop: np.ndarray, gain: np.ndarray | None = None) -> np.ndarray:
+def occlusion_mask(crop: FrameCrop, clean: np.ndarray, surface: SurfaceWarp, gain: np.ndarray | None = None) -> np.ndarray:
     """Was im Frame vor der Fläche liegt (0..1).
 
     Licht und Spiegelungen ändern vor allem die Helligkeit und die Sättigung einer
@@ -239,9 +235,9 @@ def occlusion_mask(crop: FrameCrop, clean: np.ndarray, analysis_to_crop: np.ndar
       wäre jede Spiegelung auf Messing ein „Finger“.
     """
     h, w = crop.rgba.shape[:2]
-    predicted = cv2.warpPerspective(clean, analysis_to_crop, (w, h), flags=cv2.INTER_LINEAR)
+    predicted = surface.to_crop(clean)
     ah, aw = clean.shape[:2]
-    inside = cv2.warpPerspective(np.ones((ah, aw), np.float32), analysis_to_crop, (w, h), flags=cv2.INTER_NEAREST) > 0.5
+    inside = surface.to_crop(np.ones((ah, aw), np.float32), nearest=True) > 0.5
     inside &= crop.rgba[..., 3] > 128
     if inside.sum() < 50:
         return np.zeros((h, w), np.float32)

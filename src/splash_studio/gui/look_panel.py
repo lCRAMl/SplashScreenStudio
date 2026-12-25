@@ -257,6 +257,12 @@ class LookPanel(QScrollArea):
         f_form.addRow("Sperrung (em):", self.letter_spacing)
         f_form.addRow("Ausrichtung:", self.align)
         f_form.addRow("Vertikal:", self.vertical)
+        self.rotation, self.tilt = _spin(-180, 180, 1, 1, " °"), _spin(-80, 80, 1, 1, " °")
+        self.rotation.setToolTip("Textblock auf der Fläche drehen, im Uhrzeigersinn, um die Mitte der Zone")
+        self.tilt.setToolTip("Textblock in die Tiefe kippen (um die waagerechte Achse): > 0 Oberkante weiter weg, "
+                             "wie liegende Schrift")
+        f_form.addRow("Drehen:", self.rotation)
+        f_form.addRow("Kippen:", self.tilt)
         f_form.addRow("Zone l/o/r/u:", area_row)
         zone_hint = QLabel("Zone auch im Bild an den Ecken ziehen.")
         zone_hint.setStyleSheet("color: #8b949e;")
@@ -276,7 +282,8 @@ class LookPanel(QScrollArea):
         layout.addStretch(1)
 
         for widget in (self.depth, self.bevel, self.opacity, self.gloss, self.focus, self.motion_blur, self.grain,
-                       self.max_size, self.body_scale, self.line_spacing, self.letter_spacing, *self.area):
+                       self.max_size, self.body_scale, self.line_spacing, self.letter_spacing, *self.area,
+                       self.rotation, self.tilt):
             widget.valueChanged.connect(self._edited)
         for widget in (self.light_from, self.light_height, self.weight):
             widget.valueChanged.connect(self._edited)
@@ -319,6 +326,8 @@ class LookPanel(QScrollArea):
                 spin.setValue(value)
             self._select(self.align, spec.align)
             self._select(self.vertical, spec.vertical)
+            self.rotation.setValue(spec.rotation)
+            self.tilt.setValue(spec.tilt)
             for spin, value in zip(self.area, spec.area):
                 spin.setValue(value)
         finally:
@@ -334,6 +343,7 @@ class LookPanel(QScrollArea):
             line_spacing=self.line_spacing.value(), letter_spacing=self.letter_spacing.value(),
             align=self.align.currentData(), vertical=self.vertical.currentData(),
             uppercase=self.uppercase.isChecked(),
+            rotation=self.rotation.value(), tilt=self.tilt.value(),
         )
 
     def look(self) -> Look:

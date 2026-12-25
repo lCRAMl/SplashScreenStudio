@@ -31,7 +31,8 @@ from .analysis import SurfaceAnalysis, Suggestions, analyse, free_area, suggest
 from .fonts import FONTS, FontFace, load_font
 from .frames import BakeError, FrameCrop, read_frames, surface_crops
 from .render import TECHNIQUES, Look, RenderedFrame, SurfaceRenderer
-from .settings import look, suggested_settings, text_spec, with_settings
+from .settings import look, shape, suggested_settings, text_spec, with_settings
+from .surface import SurfaceShape, SurfaceWarp, estimate_focal
 from .text import TextContent, TextLayout, TextSpec, layout_text
 
 __all__ = [
@@ -44,16 +45,20 @@ __all__ = [
     "Suggestions",
     "SurfaceAnalysis",
     "SurfaceRenderer",
+    "SurfaceShape",
+    "SurfaceWarp",
     "TECHNIQUES",
     "TextContent",
     "TextLayout",
     "TextSpec",
     "analyse",
+    "estimate_focal",
     "free_area",
     "layout_text",
     "load_font",
     "look",
     "read_frames",
+    "shape",
     "suggest",
     "suggested_settings",
     "surface_crops",

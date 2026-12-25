@@ -36,12 +36,12 @@ from qt_splash.tracking import sidecar_path
 from .analysis import analyse
 from .frames import BakeError, surface_crops
 from .render import SurfaceRenderer
-from .settings import look, text_spec
+from .settings import look, shape, text_spec
 from .text import TextContent
 
 FORMAT = "qt_splash-overlay"
 VERSION = 1
-RENDER_VERSION = 1              # erhöhen, wenn sich das Rechnen ändert – macht alte Caches ungültig
+RENDER_VERSION = 2              # erhöhen, wenn sich das Rechnen ändert – macht alte Caches ungültig
 OVERLAY_SUFFIX = ".overlay.webp"
 META_SUFFIX = ".overlay.json"
 Progress = Callable[[str, int, int], None]
@@ -83,6 +83,7 @@ def cache_key(project: SplashProject, media: Path, content: TextContent) -> str:
         "quads": [[list(p) for p in q] for q in project.surface.quads],
         "text": project.sections.get("text"),
         "look": project.sections.get("look"),
+        "shape": project.sections.get("shape"),
         "content": asdict(content),
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
@@ -152,7 +153,7 @@ def bake_overlay(
     crops = surface_crops(media, project)
     n = len(crops)
     report("Analyse", 0, 1)
-    analysis = analyse(crops, progress=progress)
+    analysis = analyse(crops, shape=shape(project), progress=progress)
     renderer = SurfaceRenderer(analysis, content, spec, look_)
     if not renderer.layout.fits:
         raise BakeError("Der Text passt selbst in kleinster Schrift nicht in die Zone der Fläche")

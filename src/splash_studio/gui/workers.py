@@ -72,12 +72,14 @@ class AnalysisWorker(QThread):
 
     def run(self) -> None:
         from splash_studio.bake import analyse, suggest, surface_crops
+        from splash_studio.bake.settings import shape
 
         try:
             crops = surface_crops(self._media, self._project)
             if self.isInterruptionRequested():
                 return
-            analysis = analyse(crops, progress=lambda _stage, done, total: self.progress.emit(done, total))
+            analysis = analyse(crops, shape=shape(self._project),
+                               progress=lambda _stage, done, total: self.progress.emit(done, total))
             suggestions = suggest(analysis)
         except Exception as exc:  # noqa: BLE001 – Meldung an die Oberfläche
             self.failed.emit(self.generation, str(exc))

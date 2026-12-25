@@ -7,6 +7,7 @@ damit der Build auch ohne Fenster rechnen kann.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +29,11 @@ class FrameCrop:
     origin: tuple[int, int]      # obere linke Ecke des Ausschnitts im Frame (px)
     rgba: np.ndarray             # (h, w, 4) uint8
     quad: np.ndarray             # (4, 2) Ecken der Fläche im Frame (px, absolut)
+    frame_size: tuple[int, int] = (0, 0)   # ganzer Frame (Breite, Höhe) – Bildmitte für die Perspektive
+
+    @property
+    def crop_size(self) -> tuple[int, int]:
+        return int(self.rgba.shape[1]), int(self.rgba.shape[0])
 
     @property
     def local_quad(self) -> np.ndarray:
@@ -58,9 +64,15 @@ def read_frames(media: Path) -> Iterator[np.ndarray]:
 def surface_crops(media: Path, project: SplashProject, margin: float = 0.2) -> list[FrameCrop]:
     """Ausschnitte um die Fläche, ``margin`` × Flächengröße Rand (für Unschärfe und Verdeckung).
 
+    Ist die Fläche gebogen (Abschnitt ``shape``), wird der Rand um die Wölbung größer.
+
     :raises BakeError: wenn Größe oder Frame-Anzahl nicht zum Projekt passen.
     """
+    from .surface import SurfaceShape
+
     width, height = project.source_size
+    shape = SurfaceShape.from_dict(project.sections.get("shape"))
+    bulge = (1 - math.cos(shape.half_angle)) / max(math.sin(shape.half_angle), 1e-6) if shape.curved else 0.0
     crops: list[FrameCrop] = []
     for index, frame in enumerate(read_frames(media)):
         if index >= project.frame_count:
@@ -71,11 +83,12 @@ def surface_crops(media: Path, project: SplashProject, margin: float = 0.2) -> l
             )
         quad = np.asarray(project.surface.quads[index], dtype=float) * (width, height)
         span = quad.max(axis=0) - quad.min(axis=0)
+        span = span * (1 + bulge)            # gebogene Fläche ragt über ihre Ecken hinaus
         x0, y0 = np.floor(quad.min(axis=0) - margin * span).astype(int)
         x1, y1 = np.ceil(quad.max(axis=0) + margin * span).astype(int)
         x0, y0 = max(0, x0), max(0, y0)
         x1, y1 = min(width, x1), min(height, y1)
-        crops.append(FrameCrop(index, (int(x0), int(y0)), frame[y0:y1, x0:x1].copy(), quad))
+        crops.append(FrameCrop(index, (int(x0), int(y0)), frame[y0:y1, x0:x1].copy(), quad, (width, height)))
     if len(crops) != project.frame_count:
         raise BakeError(f"{media.name} hat {len(crops)} Frames, das Projekt {project.frame_count}")
     return crops

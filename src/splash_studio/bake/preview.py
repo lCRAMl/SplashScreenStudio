@@ -25,7 +25,7 @@ from .analysis import analyse, suggest
 from .fonts import FONTS
 from .frames import BakeError, surface_crops
 from .render import TECHNIQUES, SurfaceRenderer
-from .settings import MIN_LEGIBLE_PX, legibility, look, suggested_settings, text_spec, with_settings
+from .settings import MIN_LEGIBLE_PX, legibility, look, shape, suggested_settings, text_spec, with_settings
 from .text import TextContent
 
 TILE = (520, 312)
@@ -101,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"✖ {exc}")
         return 2
 
-    analysis = analyse(crops)
+    analysis = analyse(crops, shape=shape(project))
     suggestions = suggest(analysis)
     spec_default, look_default = suggested_settings(suggestions)
     spec = text_spec(project) or spec_default
