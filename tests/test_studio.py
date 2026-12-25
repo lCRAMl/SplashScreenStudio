@@ -8,7 +8,7 @@ pytest.importorskip("scipy")
 Image = pytest.importorskip("PIL.Image")
 
 from PyQt6.QtCore import QPointF, Qt  # noqa: E402
-from PyQt6.QtWidgets import QApplication, QMessageBox  # noqa: E402
+from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from qt_splash import TrackData, load_project, project_path, save_project, save_track, sidecar_path  # noqa: E402
 from splash_studio.gui.media import find_media  # noqa: E402
@@ -30,7 +30,6 @@ def video(tmp_path):
 @pytest.fixture
 def window(qtbot, tmp_path, monkeypatch):
     # Rückfragen im Test nicht blockieren lassen
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Discard)
     win = MainWindow(assets_dir=tmp_path)
     qtbot.addWidget(win)
     win.resize(1200, 800)
@@ -153,11 +152,9 @@ def test_save_and_reopen_keeps_everything(qtbot, window, video, tmp_path):
     assert load_project(project_path(path)).sections["look"] == {"technique": "print"}
 
 
-def test_invalid_surface_blocks_saving_and_shows_the_frame(qtbot, window, video, monkeypatch):
+def test_invalid_surface_blocks_saving_and_shows_the_frame(qtbot, window, video, dialogs):
     path, truth = video
     _open(window, path)
-    shown = []
-    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: shown.append(a[2]))
     window.model.set_keyframe(0, truth[0])
     window.wait_for_tracking()
     crossed = truth[12][[0, 2, 1, 3]]                      # Ecken über Kreuz
@@ -168,7 +165,7 @@ def test_invalid_surface_blocks_saving_and_shows_the_frame(qtbot, window, video,
     assert not window.save()
     invalid = window.model.invalid_frames()
     assert 12 in invalid                                   # Glättung trägt es in die Nachbarframes
-    assert "12" in shown[0]
+    assert "12" in dialogs.texts()[0]
     assert window.model.current == invalid[0]              # springt zum ersten betroffenen Frame
 
 
@@ -187,13 +184,11 @@ def test_dragging_a_corner_across_is_undone(qtbot, window, video):
     assert "zurückgesetzt" in messages[-1]
 
 
-def test_saving_needs_a_surface(qtbot, window, video, monkeypatch):
+def test_saving_needs_a_surface(qtbot, window, video, dialogs):
     path, _ = video
     _open(window, path)
-    shown = []
-    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: shown.append(a[2]))
     assert not window.save()
-    assert "vier Ecken" in shown[0]
+    assert "vier Ecken" in dialogs.texts()[0]
 
 
 def test_text_position_is_taken_over_from_old_track_file(qtbot, window, video):
@@ -220,22 +215,20 @@ def test_shift_drag_moves_the_text_anchor(qtbot, window, video):
     assert window.model.anchor == pytest.approx((0.5, 0.5), abs=0.02)
 
 
-def test_project_that_does_not_fit_is_not_loaded(qtbot, window, video, monkeypatch):
+def test_project_that_does_not_fit_is_not_loaded(qtbot, window, video, dialogs):
     path, truth = video
     from qt_splash import SplashProject, SurfaceTrack
 
     quad = tuple(tuple(p) for p in truth[0] / (320, 240))
     wrong = SplashProject("plate.webp", (320, 240), SurfaceTrack(frame_count=3, quads=(quad,) * 3))
     save_project(wrong, project_path(path))
-    warnings = []
-    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warnings.append(a[2]))
     _open(window, path)
     assert window.model.keyframes == {}
-    assert "3 Frames" in warnings[0]
+    assert "3 Frames" in dialogs.texts("warning")[0]
 
 
-def test_delete_and_clear_keyframes(qtbot, window, video, monkeypatch):
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+def test_delete_and_clear_keyframes(qtbot, window, video, dialogs):
+    dialogs.answer = "yes"
     path, truth = video
     _open(window, path)
     window.model.set_keyframe(0, truth[0])

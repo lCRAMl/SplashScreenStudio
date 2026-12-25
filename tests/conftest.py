@@ -6,9 +6,52 @@ import pytest
 # Tests laufen ohne sichtbare Fenster (muss vor dem Erzeugen der QApplication gesetzt sein).
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PyQt6.QtCore import QSettings  # noqa: E402
 from PyQt6.QtGui import QColor, QImage  # noqa: E402
+from qt_controls_pyrs import HaloMessageBox  # noqa: E402
 
 from qt_splash import SplashConfig  # noqa: E402
+
+
+class Dialogs:
+    """Rückfragen im Test: aufgezeichnet statt angezeigt (ein modaler Dialog hängt pytest auf).
+
+    ``answer``: Schlüssel des Knopfes, den der Test „drückt“. Ohne Angabe – oder wenn
+    der Dialog den Knopf nicht hat – gilt „Verwerfen“, sonst „Nein“, sonst der erste Knopf.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+        self.answer: str | None = None
+
+    def ask(self, parent, title, text, informative="", kind="question", buttons=(("ok", "OK"),),
+            default=None, details=""):  # noqa: ANN001
+        self.calls.append({"title": title, "text": text, "info": informative, "kind": kind,
+                           "buttons": [key for key, _ in buttons]})
+        keys = [key for key, _ in buttons]
+        for choice in (self.answer, "discard", "no"):
+            if choice in keys:
+                return choice
+        return keys[0] if keys else None
+
+    def texts(self, kind: str | None = None) -> list[str]:
+        return [c["text"] + (f"\n{c['info']}" if c["info"] else "") for c in self.calls
+                if kind is None or c["kind"] == kind]
+
+
+@pytest.fixture(autouse=True)
+def dialogs(monkeypatch) -> Dialogs:
+    recorder = Dialogs()
+    monkeypatch.setattr(HaloMessageBox, "ask", staticmethod(recorder.ask))
+    return recorder
+
+
+@pytest.fixture(autouse=True)
+def isolated_settings(tmp_path_factory):
+    """StudioSettings() schreibt im Test in einen eigenen Ordner, nie ins echte Benutzerprofil."""
+    folder = tmp_path_factory.mktemp("settings")
+    QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(folder))
+    return folder
 
 
 def _make_image(path: Path, width: int = 120, height: int = 80, color: str = "#3366cc") -> Path:

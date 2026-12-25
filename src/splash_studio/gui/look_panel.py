@@ -10,19 +10,13 @@ import numpy as np
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
-    QCheckBox,
     QColorDialog,
     QComboBox,
-    QDoubleSpinBox,
     QFileDialog,
-    QFormLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QPushButton,
     QScrollArea,
-    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -30,13 +24,15 @@ from PyQt6.QtWidgets import (
 from splash_studio.bake import FONTS, TECHNIQUES, Look, TextContent, TextSpec
 from splash_studio.bake.text import ALIGNS, VERTICALS
 
+from . import controls
+
 ALIGN_NAMES = {"left": "links", "center": "mittig", "right": "rechts"}
 VERTICAL_NAMES = {"top": "oben", "center": "Mitte", "bottom": "unten"}
 DEFAULT_SAMPLE = {"name": "Gallery Downloader", "version": "v1.0.0", "line": "", "link": "Commit 0000000"}
 
 
-def _spin(low: float, high: float, step: float, decimals: int = 2, suffix: str = "") -> QDoubleSpinBox:
-    spin = QDoubleSpinBox()
+def _spin(low: float, high: float, step: float, decimals: int = 2, suffix: str = "") -> controls.DoubleSpinBox:
+    spin = controls.DoubleSpinBox()
     spin.setRange(low, high)
     spin.setSingleStep(step)
     spin.setDecimals(decimals)
@@ -52,7 +48,7 @@ class ColorEdit(QWidget):
         super().__init__()
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        self.edit = QLineEdit()
+        self.edit = controls.LineEdit()
         self.swatch = QPushButton()
         self.swatch.setFixedWidth(32)
         self.swatch.clicked.connect(self._pick)
@@ -88,10 +84,10 @@ class SampleText(QWidget):
 
     def __init__(self) -> None:
         super().__init__()
-        form = QFormLayout(self)
+        form = controls.form(self)
         form.setContentsMargins(0, 0, 0, 0)
-        self.name_edit, self.version_edit = QLineEdit(), QLineEdit()
-        self.line_edit, self.link_edit = QLineEdit(), QLineEdit()
+        self.name_edit, self.version_edit = controls.LineEdit(), controls.LineEdit()
+        self.line_edit, self.link_edit = controls.LineEdit(), controls.LineEdit()
         self.line_edit.setPlaceholderText(datetime.now().strftime("%Y-%m-%d %H:%M"))
         self.line_edit.setToolTip("Leer = Build-Zeit (hier: jetzt)")
         self._loading = False
@@ -152,22 +148,24 @@ class LookPanel(QScrollArea):
         super().__init__()
         self.setWidgetResizable(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setFrameShape(QScrollArea.Shape.NoFrame)
+        controls.halo_scrollbars(self)
         body = QWidget()
         self.setWidget(body)
         layout = QVBoxLayout(body)
         self._loading = False
 
         # --- Analyse --------------------------------------------------------------
-        analysis = QGroupBox("Fläche gemessen")
+        analysis = controls.GroupBox("Fläche gemessen")
         a_layout = QVBoxLayout(analysis)
         self.analysis_label = QLabel("Noch nicht analysiert – erst die Fläche vollständig verfolgen.")
         self.analysis_label.setWordWrap(True)
         a_layout.addWidget(self.analysis_label)
         row = QHBoxLayout()
-        self.suggest_btn = QPushButton("Vorschläge übernehmen")
+        self.suggest_btn = controls.Button("Vorschläge übernehmen")
         self.suggest_btn.setEnabled(False)
         self.suggest_btn.clicked.connect(self.apply_suggestions)
-        self.reanalyse_btn = QPushButton("Neu analysieren")
+        self.reanalyse_btn = controls.Button("Neu analysieren")
         self.reanalyse_btn.clicked.connect(self.reanalyse)
         row.addWidget(self.suggest_btn)
         row.addWidget(self.reanalyse_btn)
@@ -175,7 +173,7 @@ class LookPanel(QScrollArea):
         layout.addWidget(analysis)
 
         # --- Beispieltext --------------------------------------------------------
-        sample = QGroupBox("Beispieltext (Vorschau und Testlauf)")
+        sample = controls.GroupBox("Beispieltext (Vorschau und Testlauf)")
         sample.setToolTip("Beim Build kommen Name, Version, Build-Zeit und Commit aus der Build-Info.")
         s_layout = QVBoxLayout(sample)
         self.sample_text = SampleText()
@@ -186,23 +184,23 @@ class LookPanel(QScrollArea):
         layout.addWidget(sample)
 
         # --- Look -------------------------------------------------------------------
-        look = QGroupBox("Technik und Licht")
-        l_form = QFormLayout(look)
-        self.technique = QComboBox()
+        look = controls.GroupBox("Technik und Licht")
+        l_form = controls.form(look)
+        self.technique = controls.Dropdown()
         for key, name in TECHNIQUES.items():
             self.technique.addItem(name, key)
         self.color = ColorEdit()
         self.depth, self.bevel = _spin(0, 3, 0.1), _spin(0.005, 0.3, 0.005, 3)
         self.opacity, self.gloss = _spin(0, 1, 0.05), _spin(0, 2, 0.05)
-        self.light_from = QSpinBox()
+        self.light_from = controls.SpinBox()
         self.light_from.setRange(0, 359)
         self.light_from.setWrapping(True)
         self.light_from.setSuffix("°")
-        self.light_height = QSpinBox()
+        self.light_height = controls.SpinBox()
         self.light_height.setRange(1, 90)
         self.light_height.setSuffix("°")
         self.focus, self.motion_blur, self.grain = _spin(0, 5, 0.1, 1, " px"), _spin(0, 3, 0.1), _spin(0, 5, 0.1)
-        self.occlusion = QCheckBox("Verdeckung (Finger && Co.)")
+        self.occlusion = controls.CheckBox("Verdeckung (Finger & Co.)")
         self.occlusion.setToolTip("Schrift verschwindet hinter Dingen vor der Fläche. Auf glänzendem Metall "
                                   "können Spiegelungen fälschlich als Verdeckung gelten.")
         l_form.addRow("Technik:", self.technique)
@@ -221,26 +219,26 @@ class LookPanel(QScrollArea):
         layout.addWidget(look)
 
         # --- Schrift ----------------------------------------------------------------
-        font = QGroupBox("Schrift und Zone")
-        f_form = QFormLayout(font)
-        self.font_combo = QComboBox()
+        font = controls.GroupBox("Schrift und Zone")
+        f_form = controls.form(font)
+        self.font_combo = controls.Dropdown()
         for face in FONTS.values():
             self.font_combo.addItem(face.family, face.id)
             self.font_combo.setItemData(self.font_combo.count() - 1, face.description, Qt.ItemDataRole.ToolTipRole)
         self.font_combo.addItem("Eigene Schrift …", "__custom__")
-        self.weight = QSpinBox()
+        self.weight = controls.SpinBox()
         self.weight.setRange(100, 900)
         self.weight.setSingleStep(50)
-        self.weight_auto = QCheckBox("Standard")
+        self.weight_auto = controls.CheckBox("Standard")
         weight_row = QHBoxLayout()
         weight_row.addWidget(self.weight, 1)
         weight_row.addWidget(self.weight_auto)
-        self.uppercase = QCheckBox("Versalien (GROSSBUCHSTABEN)")
+        self.uppercase = controls.CheckBox("Versalien (GROSSBUCHSTABEN)")
         self.max_size = _spin(0.03, 0.8, 0.01)
         self.body_scale = _spin(0.2, 1.5, 0.02)
         self.line_spacing = _spin(0.7, 2.5, 0.05)
         self.letter_spacing = _spin(-0.1, 0.5, 0.01)
-        self.align, self.vertical = QComboBox(), QComboBox()
+        self.align, self.vertical = controls.Dropdown(), controls.Dropdown()
         for key in ALIGNS:
             self.align.addItem(ALIGN_NAMES[key], key)
         for key in VERTICALS:
@@ -267,7 +265,7 @@ class LookPanel(QScrollArea):
         layout.addWidget(font)
 
         # --- Prüfen -----------------------------------------------------------------
-        check = QGroupBox("Prüfen")
+        check = controls.GroupBox("Prüfen")
         c_layout = QVBoxLayout(check)
         self.check_label = QLabel("–")
         self.check_label.setWordWrap(True)
@@ -290,8 +288,7 @@ class LookPanel(QScrollArea):
         self.color.changed.connect(self._edited)
         self.font_combo.currentIndexChanged.connect(self._font_chosen)
         for combo in (self.technique, self.font_combo, self.align, self.vertical):
-            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-            combo.setMinimumContentsLength(8)
+            controls.narrow(combo, 8, combo.toolTip())
         for spin in self.area:
             spin.setMinimumWidth(52)
         self.set_settings(TextSpec(), Look())
@@ -378,7 +375,7 @@ class LookPanel(QScrollArea):
             if item.widget() is not None:
                 item.widget().deleteLater()
         for frame, reason in frames:
-            button = QPushButton(f"Frame {frame}: {reason}")
+            button = controls.Button(f"Frame {frame}: {reason}")
             button.clicked.connect(lambda _=False, f=frame: self.frame_requested.emit(f))
             self.critical_row.addWidget(button)
 

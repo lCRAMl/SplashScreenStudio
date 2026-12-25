@@ -1,4 +1,10 @@
-"""Hauptfenster des Splash Studios.
+"""Hauptfenster von SplashScreenStudio.
+
+Schritte (Reiter rechts): Video → Fläche → Text & Look → Splash.
+
+Bedienung (Tab „Video“)
+    PNG-Ordner wählen       Ziel und Optionen einstellen, „Konvertieren“ – die fertige
+                            .webp kommt in die Bibliothek und öffnet sich im Tab „Fläche“
 
 Bedienung (Tab „Splash“)
     F5                      Splash zeigen wie beim Start aus dem Quellcode (Laufzeit-Text am Anker)
@@ -30,52 +36,71 @@ from pathlib import Path
 from PyQt6.QtCore import Qt, QThread, QTimer
 from PyQt6.QtGui import QAction, QCloseEvent, QDragEnterEvent, QDropEvent, QKeySequence
 from PyQt6.QtWidgets import (
-    QCheckBox,
     QFileDialog,
-    QFormLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
-    QMessageBox,
     QProgressBar,
-    QPushButton,
-    QSlider,
-    QSpinBox,
+    QScrollArea,
     QSplitter,
-    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
-
-from splash_studio import tracking as core
 from qt_splash import ProjectError, project_path, save_project
-from splash_studio.bake import TECHNIQUES, Look, TextContent, TextSpec, suggested_settings
-from splash_studio.bake.settings import MIN_LEGIBLE_PX, legibility
 from qt_splash.tracking import sidecar_path
 
+from splash_studio import tracking as core
+from splash_studio.bake import TECHNIQUES, Look, TextContent, TextSpec, suggested_settings
+from splash_studio.bake.settings import MIN_LEGIBLE_PX, legibility
+from splash_studio.convert import ConvertPanel
+
+from . import controls
 from .look_panel import LookPanel, SampleText, critical_frame_reasons
 from .media import ASSETS_DIR, absolute, find_media
 from .model import InvalidSurface, StudioModel, anchor_text, sections_summary
+from .settings import StudioSettings
 from .splash_panel import SplashPanel
 from .views import FrameView, Timeline
 from .workers import AnalysisWorker, BakeWorker, LoadWorker, PreviewWorker, TrackWorker
 
-TITLE = "Splash Studio"
+TITLE = "SplashScreenStudio"
 TRACK_DELAY_MS = 250
 ANALYSIS_DELAY_MS = 400
 PREVIEW_DELAY_MS = 60
 WORK_DIR = Path(tempfile.gettempdir()) / "qt_splash_studio"   # Testlauf: Projekt-Stand und Overlay
+HINT_STYLE = "color: #8b949e;"
+
+
+def _hint(text: str) -> QLabel:
+    label = QLabel(text)
+    label.setWordWrap(True)
+    label.setStyleSheet(HINT_STYLE)
+    return label
+
+
+def _inside(path: Path, folder: Path) -> bool:
+    try:
+        path.relative_to(folder)
+    except ValueError:
+        return False
+    return True
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, assets_dir: Path = ASSETS_DIR, work_dir: Path = WORK_DIR) -> None:
+    def __init__(self, assets_dir: Path = ASSETS_DIR, work_dir: Path = WORK_DIR,
+                 settings: StudioSettings | None = None) -> None:
         super().__init__()
+        self.settings = settings or StudioSettings()
         self.assets_dir = assets_dir
+        # Bibliothek: gemerkte Ordner; beim ersten Start die Werkstatt (assets/), falls vorhanden
+        saved = [absolute(p) for p in self.settings.library_folders()]
+        self.library: list[Path] = saved or ([absolute(assets_dir)] if assets_dir.is_dir() else [])
+        self._extra_media: list[Path] = []      # außerhalb der Bibliothek geöffnet
         self.work_root = work_dir
         self.show_after_load = False      # --show: Splash zeigen, sobald das Medium geladen ist
+        self.last_status = ""
         self._bake_worker: BakeWorker | None = None
         self.model = StudioModel()
         self._load_worker: LoadWorker | None = None
@@ -103,14 +128,17 @@ class MainWindow(QMainWindow):
         self._preview_timer.timeout.connect(self._start_preview)
 
         self.setAcceptDrops(True)
-        self.resize(1400, 900)
+        self.resize(1440, 920)
         self._build_ui()
         self._build_actions()
+        self._restore_window()
         self.model.changed.connect(self._refresh)
         self.model.changed.connect(self._schedule_preview)
         self.model.tracking_needed.connect(self._schedule_tracking)
         self.model.dirty_changed.connect(lambda _: self._update_title())
         self.rescan_media()
+        # Ohne Medien in der Bibliothek beginnt man mit dem ersten Schritt
+        self.tabs.setCurrentWidget(self.surface_panel if self.media_list.count() else self.video_panel)
         self._refresh()
         self._update_title()
 
@@ -118,44 +146,49 @@ class MainWindow(QMainWindow):
 
     def _build_ui(self) -> None:
         self.view = FrameView(self.model)
-        self.view.message.connect(lambda text: self.statusBar().showMessage(text, 6000))
+        self.view.message.connect(self.show_status)
         self.timeline = Timeline(self.model)
         self.timeline.frame_selected.connect(self.model.set_frame)
 
-        self.play_btn = QPushButton("▶")
+        self.play_btn = controls.Button("▶")
         self.play_btn.setCheckable(True)
-        self.play_btn.setFixedWidth(40)
+        self.play_btn.setFixedWidth(48)
         self.play_btn.toggled.connect(self._toggle_play)
         self.frame_label = QLabel("–")
-        fit_btn = QPushButton("Einpassen (F)")
+        fit_btn = controls.Button("Einpassen (F)")
         fit_btn.clicked.connect(self.view.fit)
-        self.preview_check = QCheckBox("Gerechneten Text zeigen")
+        self.preview_check = controls.CheckBox("Gerechneten Text zeigen")
         self.preview_check.setChecked(True)
         self.preview_check.toggled.connect(self._toggle_preview)
-        controls = QHBoxLayout()
-        controls.addWidget(self.play_btn)
-        controls.addWidget(self.frame_label, 1)
-        controls.addWidget(self.preview_check)
-        controls.addWidget(fit_btn)
+        player = QHBoxLayout()
+        player.addWidget(self.play_btn)
+        player.addWidget(self.frame_label, 1)
+        player.addWidget(self.preview_check)
+        player.addWidget(fit_btn)
         center = QWidget()
         center_layout = QVBoxLayout(center)
         center_layout.setContentsMargins(0, 0, 0, 0)
         center_layout.addWidget(self.view, 1)
         center_layout.addWidget(self.timeline)
-        center_layout.addLayout(controls)
+        center_layout.addLayout(player)
 
-        splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.addWidget(self._build_media_panel())
-        splitter.addWidget(center)
-        self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_surface_panel(), "Fläche")
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.addWidget(self._build_library_panel())
+        self.splitter.addWidget(center)
+        self.tabs = controls.Tabs()
+        self.video_panel = ConvertPanel(self.settings, popups=False)
+        self.video_panel.converted.connect(self._on_converted)
+        self.video_panel.title_hint.connect(lambda hint: self.show_status(f"Video: {hint}") if hint else None)
+        self.tabs.addTab(self.video_panel, "Video")
+        self.surface_panel = self._build_surface_panel()
+        self.tabs.addTab(self.surface_panel, "Fläche")
         self.look_panel = LookPanel()
         self.look_panel.settings_changed.connect(self._settings_edited)
         self.look_panel.content_changed.connect(lambda: self._content_edited(self.look_panel.sample_text))
         self.look_panel.apply_suggestions.connect(self.apply_suggestions)
         self.look_panel.reanalyse.connect(lambda: self._ensure_analysis(force=True))
         self.look_panel.frame_requested.connect(self.model.set_frame)
-        self.tabs.addTab(self.look_panel, "Text && Look")
+        self.tabs.addTab(self.look_panel, "Text & Look")
         self.splash_panel = SplashPanel()
         self.splash_panel.show_requested.connect(self.show_splash)
         self.splash_panel.test_run_requested.connect(self.test_run)
@@ -163,70 +196,94 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.splash_panel, "Splash")
         self.tabs.currentChanged.connect(self._tab_changed)
         self.view.zone_changed.connect(self.look_panel.set_area)
-        splitter.addWidget(self.tabs)
-        splitter.setStretchFactor(0, 1)
-        splitter.setStretchFactor(1, 4)
-        splitter.setStretchFactor(2, 1)
-        splitter.setSizes([240, 800, 400])
-        self.setCentralWidget(splitter)
+        self.splitter.addWidget(self.tabs)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 4)
+        self.splitter.setStretchFactor(2, 1)
+        self.splitter.setSizes([250, 780, 430])
 
+        # Statuszeile: schwebt über einem Platzhalter (wie in APIImageGenerator), daneben der Fortschritt
+        root = QWidget()
+        root_layout = QVBoxLayout(root)
+        root_layout.setContentsMargins(6, 6, 6, 4)
+        root_layout.addWidget(self.splitter, 1)
+        bottom = QHBoxLayout()
+        self.status_slot = QWidget()
+        self.status_slot.setFixedHeight(22)
+        bottom.addWidget(self.status_slot, 1)
         self.progress = QProgressBar()
         self.progress.setMaximumWidth(220)
+        self.progress.setMaximumHeight(18)
         self.progress.setVisible(False)
-        self.statusBar().addPermanentWidget(self.progress)
+        bottom.addWidget(self.progress)
+        root_layout.addLayout(bottom)
+        self.setCentralWidget(root)
+        self.status = controls.Status(self.status_slot, root)
 
-    def _build_media_panel(self) -> QWidget:
-        panel = QGroupBox("Medien")
+    def _build_library_panel(self) -> QWidget:
+        panel = controls.GroupBox("Bibliothek")
         layout = QVBoxLayout(panel)
         self.media_list = QListWidget()
+        controls.halo_scrollbars(self.media_list)
         self.media_list.itemActivated.connect(lambda item: self.open_media(item.data(Qt.ItemDataRole.UserRole)))
         self.media_list.itemDoubleClicked.connect(lambda item: self.open_media(item.data(Qt.ItemDataRole.UserRole)))
         layout.addWidget(self.media_list, 1)
         row = QHBoxLayout()
-        for text, slot in [("Datei …", self.open_media_dialog), ("PNG-Ordner …", self.open_folder_dialog),
-                           ("Neu einlesen", self.rescan_media)]:
-            button = QPushButton(text)
+        add_btn = controls.Button("Ordner +")
+        add_btn.setToolTip("Ordner zur Bibliothek hinzufügen, z. B. assets\\splashvid eines Programms")
+        add_btn.clicked.connect(lambda: self.add_library_folder())
+        remove_btn = controls.Button("Ordner –")
+        remove_btn.setToolTip("Den Ordner des gewählten Mediums aus der Bibliothek nehmen (Dateien bleiben)")
+        remove_btn.clicked.connect(self.remove_library_folder)
+        rescan_btn = controls.Button("Neu einlesen")
+        rescan_btn.clicked.connect(self.rescan_media)
+        for button in (add_btn, remove_btn, rescan_btn):
+            row.addWidget(button)
+        layout.addLayout(row)
+        row = QHBoxLayout()
+        for text, slot in [("Datei …", self.open_media_dialog), ("PNG-Ordner …", self.open_folder_dialog)]:
+            button = controls.Button(text)
             button.clicked.connect(slot)
             row.addWidget(button)
         layout.addLayout(row)
+        self.library_label = _hint("–")
+        layout.addWidget(self.library_label)
         self.media_info = QLabel("–")
         self.media_info.setWordWrap(True)
         layout.addWidget(self.media_info)
         return panel
 
     def _build_surface_panel(self) -> QWidget:
-        panel = QWidget()
-        layout = QVBoxLayout(panel)
-        hint = QLabel(
+        body = QWidget()
+        layout = QVBoxLayout(body)
+        layout.addWidget(_hint(
             "Fläche: in einem gut sichtbaren Frame die vier Ecken anklicken (oben links, oben rechts, "
             "unten rechts, unten links). Gut sind kleine, kontrastreiche Punkte wie Schrauben oder "
             "Kartenecken. In unsicheren Frames (rot) eine Ecke nachziehen – das wird ein Keyframe."
-        )
-        hint.setWordWrap(True)
-        hint.setStyleSheet("color: #8b949e;")
-        layout.addWidget(hint)
+        ))
 
-        keys = QGroupBox("Keyframes")
+        keys = controls.GroupBox("Keyframes")
         keys_layout = QVBoxLayout(keys)
         self.keys_label = QLabel("–")
+        self.keys_label.setWordWrap(True)
         keys_layout.addWidget(self.keys_label)
         row = QHBoxLayout()
-        self.reset_btn = QPushButton("Ecken neu setzen")
+        self.reset_btn = controls.Button("Ecken neu setzen")
         self.reset_btn.setToolTip("Im aktuellen Frame vier neue Ecken anklicken")
         self.reset_btn.clicked.connect(self.start_new_quad)
-        self.delete_btn = QPushButton("Keyframe löschen")
+        self.delete_btn = controls.Button("Keyframe löschen")
         self.delete_btn.clicked.connect(self.delete_keyframe)
         row.addWidget(self.reset_btn)
         row.addWidget(self.delete_btn)
         keys_layout.addLayout(row)
-        clear_btn = QPushButton("Alle Keyframes löschen")
+        clear_btn = controls.Button("Alle Keyframes löschen")
         clear_btn.clicked.connect(self._clear_keyframes)
         keys_layout.addWidget(clear_btn)
         layout.addWidget(keys)
 
-        track = QGroupBox("Tracking")
-        form = QFormLayout(track)
-        self.smooth_slider = QSlider(Qt.Orientation.Horizontal)
+        track = controls.GroupBox("Tracking")
+        form = controls.form(track)
+        self.smooth_slider = controls.Slider(Qt.Orientation.Horizontal)
         self.smooth_slider.setRange(0, 12)
         self.smooth_slider.setValue(self.model.smoothing)
         self.smooth_label = QLabel()
@@ -235,10 +292,10 @@ class MainWindow(QMainWindow):
         smooth_row.addWidget(self.smooth_slider, 1)
         smooth_row.addWidget(self.smooth_label)
         form.addRow("Glättung:", smooth_row)
-        self.radius_spin = QSpinBox()
+        self.radius_spin = controls.SpinBox()
         self.radius_spin.setRange(4, 60)
         self.radius_spin.setSuffix(" px")
-        self.search_spin = QSpinBox()
+        self.search_spin = controls.SpinBox()
         self.search_spin.setRange(4, 120)
         self.search_spin.setSuffix(" px")
         for spin in (self.radius_spin, self.search_spin):
@@ -248,31 +305,38 @@ class MainWindow(QMainWindow):
         self.track_state = QLabel("–")
         self.track_state.setWordWrap(True)
         form.addRow("Stand:", self.track_state)
-        self.next_unsure_btn = QPushButton("Nächster unsicherer Frame")
+        self.next_unsure_btn = controls.Button("Nächster unsicherer Frame")
         self.next_unsure_btn.clicked.connect(self.jump_to_unsure)
         form.addRow("", self.next_unsure_btn)
         layout.addWidget(track)
 
-        anchor = QGroupBox("Laufzeit-Text (Start ohne Build)")
+        anchor = controls.GroupBox("Laufzeit-Text (Start ohne Build)")
         anchor_layout = QVBoxLayout(anchor)
         self.anchor_label = QLabel("–")
         self.anchor_label.setWordWrap(True)
         anchor_layout.addWidget(self.anchor_label)
-        anchor_btn = QPushButton("Anker auf Flächenmitte")
+        anchor_btn = controls.Button("Anker auf Flächenmitte")
         anchor_btn.clicked.connect(lambda: self.model.set_anchor((0.5, 0.5)))
         anchor_layout.addWidget(anchor_btn)
         layout.addWidget(anchor)
 
-        project = QGroupBox("Projekt")
+        project = controls.GroupBox("Projekt")
         project_layout = QVBoxLayout(project)
         self.project_label = QLabel("–")
         self.project_label.setWordWrap(True)
         project_layout.addWidget(self.project_label)
-        save_btn = QPushButton("Speichern (Strg+S)")
+        save_btn = controls.Button("Speichern (Strg+S)")
         save_btn.clicked.connect(self.save)
         project_layout.addWidget(save_btn)
         layout.addWidget(project)
         layout.addStretch(1)
+
+        panel = QScrollArea()
+        panel.setWidgetResizable(True)
+        panel.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        panel.setFrameShape(QScrollArea.Shape.NoFrame)
+        controls.halo_scrollbars(panel)
+        panel.setWidget(body)
         return panel
 
     def _build_actions(self) -> None:
@@ -299,24 +363,76 @@ class MainWindow(QMainWindow):
         add("Splash zeigen", "F5", self.show_splash)
         add("Testlauf wie AUTOBUILD", "F6", self.test_run)
 
-    # --------------------------------------------------------------- Medien
+    def show_status(self, text: str, _timeout_ms: int = 0, level: str = "info") -> None:
+        """Meldung in der Statuszeile; lange Meldungen klappen kurz auf."""
+        self.last_status = text
+        self.status.show_message(text, level)
+
+    def _restore_window(self) -> None:
+        geometry = self.settings.blob("geometry")
+        if geometry is not None:
+            self.restoreGeometry(geometry)
+        splitter = self.settings.blob("splitter")
+        if splitter is not None:
+            self.splitter.restoreState(splitter)
+
+    # ------------------------------------------------------------- Bibliothek
+
+    def add_library_folder(self, folder: Path | None = None) -> None:
+        if folder is None:
+            start = str(self.library[-1] if self.library else self.assets_dir)
+            chosen = QFileDialog.getExistingDirectory(self, "Ordner zur Bibliothek hinzufügen", start)
+            if not chosen:
+                return
+            folder = absolute(chosen)
+        folder = absolute(folder)
+        if folder not in self.library:
+            self.library.append(folder)
+            self.settings.set_library_folders(self.library)
+        self.rescan_media()
+
+    def remove_library_folder(self) -> None:
+        item = self.media_list.currentItem()
+        path = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        folder = next((f for f in self.library if path is not None and _inside(path, f)), None)
+        if folder is None:
+            self.show_status("Erst ein Medium aus dem Ordner wählen, der aus der Bibliothek soll")
+            return
+        self.library.remove(folder)
+        self.settings.set_library_folders(self.library)
+        self.rescan_media()
+        self.show_status(f"Aus der Bibliothek genommen (Dateien bleiben): {folder}")
 
     def rescan_media(self) -> None:
         current = self.model.media_path
         self.media_list.clear()
-        for path in find_media(self.assets_dir):
-            self._add_media_item(path)
+        found: list[Path] = []
+        for folder in self.library:
+            for path in find_media(folder):
+                if path not in found:
+                    found.append(path)
+                    self._add_media_item(path)
+        for path in self._extra_media:
+            if path not in found and path.exists():
+                self._add_media_item(path)
+        names = ", ".join(f.name or str(f) for f in self.library) or "keine – „Ordner +“"
+        self.library_label.setText(f"Ordner: {names}")
+        self.library_label.setToolTip("\n".join(str(f) for f in self.library))
         if current is not None:
             self._select_item(current)
 
-    def _add_media_item(self, path: Path) -> QListWidgetItem:
-        try:
-            label = str(path.relative_to(self.assets_dir))
-        except ValueError:
+    def _label(self, path: Path) -> str:
+        for folder in self.library:
+            if _inside(path, folder):
+                rel = path.relative_to(folder)
+                label = f"{folder.name}/{rel.as_posix()}" if len(self.library) > 1 else rel.as_posix()
+                break
+        else:
             label = str(path)
-        if path.is_dir():
-            label += "  (PNG-Sequenz)"
-        item = QListWidgetItem(label)
+        return label + ("  (PNG-Sequenz)" if path.is_dir() else "")
+
+    def _add_media_item(self, path: Path) -> QListWidgetItem:
+        item = QListWidgetItem(self._label(path))
         item.setData(Qt.ItemDataRole.UserRole, path)
         item.setToolTip(str(path))
         self.media_list.addItem(item)
@@ -328,19 +444,36 @@ class MainWindow(QMainWindow):
             if item.data(Qt.ItemDataRole.UserRole) == path:
                 self.media_list.setCurrentItem(item)
                 return
+        if not any(_inside(path, folder) for folder in self.library) and path not in self._extra_media:
+            self._extra_media.append(path)
         self.media_list.setCurrentItem(self._add_media_item(path))
+
+    def _dialog_dir(self) -> str:
+        return str(self.library[0] if self.library else self.assets_dir)
 
     def open_media_dialog(self) -> None:
         file, _ = QFileDialog.getOpenFileName(
-            self, "Medium öffnen", str(self.assets_dir), "Bilder und Animationen (*.webp *.gif *.png *.jpg *.jpeg *.bmp)"
+            self, "Medium öffnen", self._dialog_dir(), "Bilder und Animationen (*.webp *.gif *.png *.jpg *.jpeg *.bmp)"
         )
         if file:
             self.open_media(absolute(file))
 
     def open_folder_dialog(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Ordner mit PNG-Frames öffnen", str(self.assets_dir))
+        folder = QFileDialog.getExistingDirectory(self, "Ordner mit PNG-Frames öffnen", self._dialog_dir())
         if folder:
             self.open_media(absolute(folder))
+
+    def _on_converted(self, target: Path) -> None:
+        """Schritt „Video“ fertig: in die Bibliothek, öffnen, weiter mit der Fläche."""
+        target = absolute(target)
+        if not any(_inside(target, folder) for folder in self.library):
+            self.library.append(target.parent)
+            self.settings.set_library_folders(self.library)
+        self.rescan_media()
+        self.show_status(f"Video fertig: {target} – jetzt die Fläche festlegen")
+        if target == self.model.media_path:
+            self.model.media_path = None          # neu geschrieben: frisch laden
+        self.open_media(target)
 
     def open_media(self, path: Path) -> None:
         if path == self.model.media_path or not self._confirm_discard():
@@ -350,7 +483,7 @@ class MainWindow(QMainWindow):
         if self._load_worker is not None:
             self._retire(self._load_worker)
         self._select_item(path)
-        self.statusBar().showMessage(f"Lade {path.name} …")
+        self.show_status(f"Lade {path.name} …")
         self.progress.setVisible(True)
         worker = LoadWorker(path)
         worker.progress.connect(self._on_progress)
@@ -361,7 +494,7 @@ class MainWindow(QMainWindow):
 
     def _on_load_failed(self, message: str) -> None:
         self.progress.setVisible(False)
-        QMessageBox.warning(self, TITLE, f"Medium nicht lesbar:\n{message}")
+        controls.inform(self, TITLE, "Medium nicht lesbar.", message, kind="warning")
 
     def _on_loaded(self, path: Path, stack: core.FrameStack) -> None:
         self.progress.setVisible(False)
@@ -372,7 +505,7 @@ class MainWindow(QMainWindow):
         try:
             project = self.model.load_project_file()
         except ProjectError as exc:
-            QMessageBox.warning(self, TITLE, f"Projektdatei passt nicht und wird nicht geladen:\n{exc}")
+            controls.inform(self, TITLE, "Projektdatei passt nicht und wird nicht geladen.", str(exc), kind="warning")
             project = None
         if project is not None:
             message += f" · Projekt geladen ({len(self.model.keyframes)} Keyframes)"
@@ -385,7 +518,9 @@ class MainWindow(QMainWindow):
             message += " · alte .track.json: deren Textposition wird übernommen"
         self._load_look_settings()
         self.splash_panel.set_media(path)
-        self.statusBar().showMessage(message, 8000)
+        if self.tabs.currentWidget() is self.video_panel:
+            self.tabs.setCurrentWidget(self.surface_panel)   # nächster Schritt
+        self.show_status(message)
         self._refresh()
         self._ensure_analysis()
         if self.show_after_load:
@@ -407,7 +542,7 @@ class MainWindow(QMainWindow):
         worker = TrackWorker(self._generation, model.frames.gray, model.keyframes, model.radius, model.search)
         worker.progress.connect(self._on_progress)
         worker.done.connect(self._on_tracked)
-        worker.failed.connect(lambda m: self.statusBar().showMessage(f"Tracking fehlgeschlagen: {m}", 8000))
+        worker.failed.connect(lambda m: self.show_status(f"Tracking fehlgeschlagen: {m}", 8000))
         worker.finished.connect(lambda w=worker: self._on_worker_finished(w))
         self._track_worker = worker
         self._track_started = time.monotonic()
@@ -435,7 +570,7 @@ class MainWindow(QMainWindow):
         self.model.set_result(result)
         unsure = len(self.model.low_confidence_frames())
         seconds = time.monotonic() - self._track_started
-        self.statusBar().showMessage(
+        self.show_status(
             f"Fläche verfolgt in {seconds:.1f} s" + (f" · {unsure} unsichere Frames" if unsure else ""), 8000
         )
 
@@ -494,7 +629,7 @@ class MainWindow(QMainWindow):
             spec = TextSpec.from_dict(self.model.sections.get("text"))
             look = Look.from_dict(self.model.sections.get("look"))
         except (TypeError, ValueError) as exc:
-            self.statusBar().showMessage(f"Text-/Look-Einstellungen im Projekt ungültig, Standardwerte: {exc}", 8000)
+            self.show_status(f"Text-/Look-Einstellungen im Projekt ungültig, Standardwerte: {exc}", 8000)
             spec, look = TextSpec(), Look()
         self.look_panel.set_settings(spec, look)
         self.look_panel.set_sample(self.model.preview_text)
@@ -737,6 +872,7 @@ class MainWindow(QMainWindow):
         worker.finished.connect(self._on_bake_finished)
         self._bake_worker = worker
         panel.test_btn.setEnabled(False)
+        panel.test_btn.start_busy()
         self.progress.setVisible(True)
         panel.log(f"Testlauf: Overlay für „{content.program_name}“ in {project_file.parent}")
         worker.start()
@@ -744,7 +880,7 @@ class MainWindow(QMainWindow):
     def _on_bake_progress(self, stage: str, done: int, total: int) -> None:
         self.progress.setMaximum(max(total, 1))
         self.progress.setValue(done)
-        self.statusBar().showMessage(f"Testlauf: {stage}" + (f" {done}/{total}" if total > 1 else " …"))
+        self.show_status(f"Testlauf: {stage}" + (f" {done}/{total}" if total > 1 else " …"))
 
     def _on_baked(self, result, media: Path, project_file: Path, content: TextContent) -> None:  # noqa: ANN001
         panel = self.splash_panel
@@ -752,7 +888,7 @@ class MainWindow(QMainWindow):
         size = result.overlay.stat().st_size / 1e6
         panel.log(f"Overlay {result.overlay.name}: {result.frames} Frames, {result.box[0]}×{result.box[1]} px, "
                   f"{size:.1f} MB, {source}")
-        self.statusBar().showMessage(f"Testlauf: Overlay {source}", 6000)
+        self.show_status(f"Testlauf: Overlay {source}", 6000)
         if media != self.model.media_path:
             return                        # inzwischen ein anderes Medium offen
         if not panel.use_overlay.isChecked():
@@ -762,11 +898,12 @@ class MainWindow(QMainWindow):
 
     def _on_bake_failed(self, message: str) -> None:
         self.splash_panel.log(f"Testlauf fehlgeschlagen: {message}")
-        self.statusBar().showMessage(f"Testlauf fehlgeschlagen: {message}", 8000)
+        self.show_status(f"Testlauf fehlgeschlagen: {message}", 8000)
 
     def _on_bake_finished(self) -> None:
         self._bake_worker = None
         self.splash_panel.test_btn.setEnabled(True)
+        self.splash_panel.test_btn.stop_busy()
         self.progress.setVisible(self.tracking_running() or self.analysis_running())
 
     def wait_for_bake(self, timeout_ms: int = 60_000) -> bool:
@@ -788,14 +925,14 @@ class MainWindow(QMainWindow):
             return
         self.model.start_collecting()
         self.view.setFocus()
-        self.statusBar().showMessage("Vier Ecken anklicken: oben links, oben rechts, unten rechts, unten links – Esc bricht ab", 8000)
+        self.show_status("Vier Ecken anklicken: oben links, oben rechts, unten rechts, unten links – Esc bricht ab", 8000)
 
     def delete_keyframe(self) -> None:
         if self.model.remove_keyframe(self.model.current):
-            self.statusBar().showMessage(f"Keyframe in Frame {self.model.current} gelöscht", 4000)
+            self.show_status(f"Keyframe in Frame {self.model.current} gelöscht", 4000)
 
     def _clear_keyframes(self) -> None:
-        if self.model.keyframes and QMessageBox.question(self, TITLE, "Alle Keyframes löschen?") == QMessageBox.StandardButton.Yes:
+        if self.model.keyframes and controls.ask(self, TITLE, "Alle Keyframes löschen?") == "yes":
             self._stop_tracking()
             self.model.clear_keyframes()
 
@@ -836,27 +973,27 @@ class MainWindow(QMainWindow):
             project = self.model.to_project()
         except InvalidSurface as exc:
             self.model.set_frame(exc.frames[0])
-            QMessageBox.information(self, TITLE, str(exc))
+            controls.inform(self, TITLE, "Nicht gespeichert.", str(exc), kind="warning")
             return False
         except ValueError as exc:
-            QMessageBox.information(self, TITLE, str(exc))
+            controls.inform(self, TITLE, "Nicht gespeichert.", str(exc), kind="warning")
             return False
         save_project(project, path)
         self.model.mark_saved()
-        self.statusBar().showMessage(f"Gespeichert: {path}", 6000)
+        self.show_status(f"Gespeichert: {path}", 6000)
         self._refresh()
         return True
 
     def _confirm_discard(self) -> bool:
         if not self.model.dirty:
             return True
-        answer = QMessageBox.question(
-            self, TITLE, "Ungespeicherte Änderungen an der Fläche speichern?",
-            QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+        answer = controls.ask(
+            self, TITLE, "Ungespeicherte Änderungen am Projekt speichern?",
+            buttons=(("save", "Speichern"), ("discard", "Verwerfen"), ("cancel", "Abbrechen")), default="save",
         )
-        if answer == QMessageBox.StandardButton.Save:
+        if answer == "save":
             return self.save()
-        return answer == QMessageBox.StandardButton.Discard
+        return answer == "discard"
 
     # --------------------------------------------------------------- Anzeige
 
@@ -923,10 +1060,13 @@ class MainWindow(QMainWindow):
             self.open_media(paths[0])
 
     def closeEvent(self, event: QCloseEvent | None) -> None:
-        if not self._confirm_discard():
+        if not self.video_panel.confirm_close() or not self._confirm_discard():
             if event is not None:
                 event.ignore()
             return
+        self.settings.set_blob("geometry", self.saveGeometry())
+        self.settings.set_blob("splitter", self.splitter.saveState())
+        self.settings.sync()
         self._play_timer.stop()
         self._stop_tracking()
         self._analysis_timer.stop()

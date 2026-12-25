@@ -1,6 +1,6 @@
 # SplashScreenStudio
 
-Splash-Videos für [qt_splash](https://github.com/lCRAMl/SplashScreenPython) herstellen: aus einer PNG-Sequenz ein animiertes WebP machen, die Fläche im Video festlegen, auf der der Text stehen soll (z. B. das Namensschild eines Pokals), Schrift und Look einstellen, den echten Splash testen und beim Build eines Programms den Text in die Fläche rechnen.
+Eigenständiges Programm, mit dem man Splash-Videos für [qt_splash](https://github.com/lCRAMl/SplashScreenPython) herstellt – von den PNG-Frames bis zum fertigen Video mit Splash-Projekt: aus einer PNG-Sequenz ein animiertes WebP machen, die Fläche im Video festlegen, auf der der Text stehen soll (z. B. das Namensschild eines Pokals), Schrift und Look einstellen, den echten Splash testen und beim Build eines Programms den Text in die Fläche rechnen.
 
 `qt_splash` zeigt das Ergebnis zur Laufzeit an und braucht dafür nur PyQt6. Alles, was numpy, OpenCV, Pillow oder scipy braucht, liegt hier.
 
@@ -19,26 +19,28 @@ Ergebnis für ein Programm:
 ```powershell
 git clone https://github.com/lCRAMl/SplashScreenStudio.git
 cd SplashScreenStudio
-pip install -r requirements.txt          # qt-splash aus git
+pip install -r requirements.txt          # qt-splash und qt-controls-pyrs aus git
 pip install -e ".[test]"
 ```
 
-Für die Entwicklung neben SplashScreenPython: `pip install -e ..\SplashScreenPython` danach, dann wirken Änderungen an `qt_splash` sofort.
+Für die Entwicklung neben den Nachbarprojekten: `pip install -e ..\SplashScreenPython ..\QtControlsPyRS` danach, dann wirken Änderungen dort sofort. Die Bedienelemente kommen aus [QtControlsPyRS](https://github.com/lCRAMl/QtControlsPyRS), eingestellt in `gui/controls.py`; das Farbschema (Fusion, dunkel) ist dasselbe wie in APIImageGenerator.
 
 ## 2. Start
 
 ```powershell
-splash-studio                                              # Medien aus assets/
+splash-studio                                              # Studio mit der Bibliothek
 splash-studio pfad\zu\splash.webp --show                   # Splash gleich zeigen
 splash-studio --no-gui --message --auto-close 4000 --no-host   # nur der Splash, ohne Studio
 python -m splash_studio                                    # dasselbe wie splash-studio
 ```
 
-`assets/` im Repo ist die Werkstatt (nicht in git). Fertige Videos gehören ins jeweilige Programm, z. B. `APIImageGenerator\assets\splashvid\`.
+Das Studio merkt sich Ordner der Bibliothek, Converter-Optionen, zuletzt benutzte Ordner und die Fenstergröße in `%APPDATA%\SplashScreenStudio\SplashScreenStudio.ini`. Fertige Videos gehören ins jeweilige Programm, z. B. `APIImageGenerator\assets\splashvid\`; `assets/` im Repo ist nur eine Werkstatt (nicht in git) und beim ersten Start die Bibliothek.
 
 ## 3. Das Studio
 
-Links die Medien aus `assets/` (oder per „Datei …“, „PNG-Ordner …“, Drag & Drop), in der Mitte der Frame mit Zeitleiste, rechts drei Tabs.
+Links die **Bibliothek**: Videos, Bilder und PNG-Ordner aus den Ordnern, die man mit „Ordner +“ hinzufügt (z. B. `assets\splashvid` jedes Programms); „Ordner –“ nimmt den Ordner des gewählten Mediums wieder heraus, die Dateien bleiben. Einzelne Dateien gehen per „Datei …“, „PNG-Ordner …“ oder Drag & Drop. In der Mitte der Frame mit Zeitleiste, rechts die Schritte als Reiter. Ist die Bibliothek leer, beginnt das Studio mit „Video“.
+
+**„Video“:** PNG-Sequenz → animiertes WebP. Quellordner wählen (darunter steht, wie viele PNGs in welcher Größe), das Ziel schlägt das Studio vor (`<Ordnername>.webp` im zuletzt benutzten Zielordner), am besten gleich der `assets`-Ordner des Programms. Optionen: längste Seite (verkleinert beim Laden, mit vormultipliziertem Alpha, damit transparente Kanten keine Farbsäume bekommen), FPS, verlustfrei oder Quality, Method (0 schnell … 6 klein), Loop in der Datei. Fortschritt pro encodiertem Frame mit Restzeit und Abbrechen; die Ziel-Datei wird erst ersetzt, wenn alles fertig ist. Danach kommt der Zielordner in die Bibliothek, das Video öffnet sich, und es geht im Reiter „Fläche“ weiter.
 
 **„Fläche“:** In einem gut sichtbaren Frame die vier Ecken anklicken (oben links, oben rechts, unten rechts, unten links), das Tracking läuft im Hintergrund. Gut sind kleine, kontrastreiche Punkte wie Schrauben oder Kartenecken. Die Zeitleiste zeigt sichere (grün) und unsichere oder ungültige Frames (rot); dort eine Ecke nachziehen, das wird ein Keyframe. Mausrad zoomt, rechte Maustaste verschiebt, Umschalt + Ziehen setzt den Anker des Laufzeit-Texts, Strg+S speichert `<medium>.splash.json`. Eine vorhandene `.track.json` liefert die Textposition.
 

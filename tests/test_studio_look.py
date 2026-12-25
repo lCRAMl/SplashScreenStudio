@@ -8,7 +8,7 @@ pytest.importorskip("scipy")
 Image = pytest.importorskip("PIL.Image")
 
 from PyQt6.QtCore import QPointF, Qt  # noqa: E402
-from PyQt6.QtWidgets import QApplication, QMessageBox  # noqa: E402
+from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from qt_splash import load_project, project_path, quad_point, save_project  # noqa: E402
 from splash_studio.bake import Look, TextSpec  # noqa: E402
@@ -27,9 +27,6 @@ def plate(tmp_path):
 
 @pytest.fixture
 def window(qtbot, tmp_path, monkeypatch):
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Discard)
-    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
-    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: None)
     win = MainWindow(assets_dir=tmp_path)
     qtbot.addWidget(win)
     win.resize(1300, 850)

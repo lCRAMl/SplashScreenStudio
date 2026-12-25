@@ -16,27 +16,20 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, fields
 from pathlib import Path
 
 from PyQt6.QtCore import QObject, QSize, Qt, QThread, QTimer, pyqtSignal
-from PyQt6.QtGui import QFont, QGuiApplication, QImageReader
+from PyQt6.QtGui import QFontDatabase, QGuiApplication, QImageReader
 from PyQt6.QtWidgets import (
-    QCheckBox,
-    QComboBox,
-    QDoubleSpinBox,
-    QFontComboBox,
     QFormLayout,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QPlainTextEdit,
-    QPushButton,
     QScrollArea,
-    QSpinBox,
-    QToolBox,
     QVBoxLayout,
     QWidget,
 )
@@ -46,6 +39,7 @@ from splash_studio.bake import TextContent
 from qt_splash.buildinfo import detect
 from qt_splash.sources import fit_size, png_sequence_files
 
+from . import controls
 from .look_panel import ColorEdit, SampleText
 from .media import absolute
 
@@ -296,35 +290,26 @@ def _detach_log(handler: logging.Handler) -> None:
 # Widgets
 # ---------------------------------------------------------------------------
 
-def _spin(minimum: int, maximum: int, suffix: str = "") -> QSpinBox:
-    spin = QSpinBox()
+def _spin(minimum: int, maximum: int, suffix: str = "") -> controls.SpinBox:
+    spin = controls.SpinBox()
     spin.setRange(minimum, maximum)
     if suffix:
         spin.setSuffix(suffix)
     return spin
 
 
-def _dspin(minimum: float, maximum: float, step: float, decimals: int = 2) -> QDoubleSpinBox:
-    spin = QDoubleSpinBox()
+def _dspin(minimum: float, maximum: float, step: float, decimals: int = 2) -> controls.DoubleSpinBox:
+    spin = controls.DoubleSpinBox()
     spin.setRange(minimum, maximum)
     spin.setSingleStep(step)
     spin.setDecimals(decimals)
     return spin
 
 
-def _page() -> tuple[QScrollArea, QFormLayout]:
-    """Seite der Werkzeugleiste: Formular oben, scrollt bei Bedarf, nie waagerecht."""
-    body = QWidget()
-    outer = QVBoxLayout(body)
-    form = QFormLayout()
-    outer.addLayout(form)
-    outer.addStretch(1)
-    area = QScrollArea()
-    area.setWidgetResizable(True)
-    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-    area.setFrameShape(QScrollArea.Shape.NoFrame)
-    area.setWidget(body)
-    return area, form
+def _page(title: str) -> tuple[controls.GroupBox, QFormLayout]:
+    """Ein Bereich des Tabs: Gruppenrahmen mit dichtem Formular."""
+    group = controls.GroupBox(title)
+    return group, controls.form(group)
 
 
 def _note(text: str) -> QLabel:
@@ -332,6 +317,16 @@ def _note(text: str) -> QLabel:
     label.setWordWrap(True)
     label.setStyleSheet("color: #8b949e;")
     return label
+
+
+def _api_names_to_tooltips(root: QWidget) -> None:
+    """„Overlay vom Build benutzen (use_overlay)“ → Text ohne Klammer, SplashConfig-Name im Tooltip."""
+    for box in root.findChildren(controls.CheckBox):
+        match = re.fullmatch(r"(.+?) \(([a-z_]+(?:=\w+)?)\)", box.text())
+        if match:
+            box.setText(match.group(1))
+            hint = f"SplashConfig.{match.group(2)}"
+            box.setToolTip(f"{box.toolTip()}\n{hint}" if box.toolTip() else hint)
 
 
 INFO_ROWS = [
@@ -370,10 +365,11 @@ class SplashPanel(QWidget):
         _attach_log(self._log_handler)
 
         layout = QVBoxLayout(self)
-        self.show_btn = QPushButton("▶ Splash zeigen (F5)")
+        self.show_btn = controls.Button("▶ Splash zeigen (F5)")
         self.show_btn.setToolTip("Wie beim Start aus dem Quellcode: Text zur Laufzeit, folgt dem Anker auf der Fläche")
         self.show_btn.clicked.connect(self.show_requested)
-        self.test_btn = QPushButton("▶ Testlauf wie AUTOBUILD (F6)")
+        self.test_btn = controls.BusyButton("▶ Testlauf wie AUTOBUILD (F6)")
+        self.test_btn.setBusyText("Rechne Overlay …")
         self.test_btn.setToolTip(
             "Rechnet das Overlay mit genau diesem Text wie der Build (splash_studio.bake) in einen Arbeitsordner "
             "und zeigt den Splash damit – mit dem aktuellen, auch ungespeicherten Stand"
@@ -384,14 +380,14 @@ class SplashPanel(QWidget):
         row.addWidget(self.test_btn)
         layout.addLayout(row)
 
-        self.finish_btn = QPushButton("Schließen")
+        self.finish_btn = controls.Button("Schließen")
         self.finish_btn.setToolTip("finish(): Pop-Down-Animation, danach Signal closed")
         self.finish_btn.setEnabled(False)
         self.finish_btn.clicked.connect(self.finish_splash)
-        copy_btn = QPushButton("Config-Code kopieren")
+        copy_btn = controls.Button("Config-Code kopieren")
         copy_btn.setToolTip("SplashConfig(…) mit allen geänderten Werten in die Zwischenablage")
         copy_btn.clicked.connect(self.copy_config_code)
-        reset_btn = QPushButton("Standardwerte")
+        reset_btn = controls.Button("Standardwerte")
         reset_btn.setToolTip("Alle Werte auf SplashConfig() zurück (der Text bleibt)")
         reset_btn.clicked.connect(self.reset_settings)
         row = QHBoxLayout()
@@ -400,19 +396,28 @@ class SplashPanel(QWidget):
         row.addWidget(reset_btn)
         layout.addLayout(row)
 
-        self.toolbox = QToolBox()
-        self.toolbox.addItem(self._build_content_page(), "Text und Statuszeile")
-        self.toolbox.addItem(self._build_runtime_page(), "Laufzeit-Text (Start ohne Build)")
-        self.toolbox.addItem(self._build_playback_page(), "Ablauf und Schließen")
-        self.toolbox.addItem(self._build_window_page(), "Fenster und Animation")
-        self.toolbox.addItem(self._build_info_page(), "Medien-Infos")
-        layout.addWidget(self.toolbox, 1)
+        body = QWidget()
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        for builder in (self._build_content_page, self._build_runtime_page, self._build_playback_page,
+                        self._build_window_page, self._build_info_page):
+            body_layout.addWidget(builder())
+        body_layout.addStretch(1)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        controls.halo_scrollbars(self.scroll)
+        self.scroll.setWidget(body)
+        layout.addWidget(self.scroll, 1)
+        _api_names_to_tooltips(body)
 
         layout.addWidget(QLabel("Log:"))
         self.log_edit = QPlainTextEdit()
         self.log_edit.setReadOnly(True)
         self.log_edit.setMaximumBlockCount(1000)
         self.log_edit.setMaximumHeight(150)
+        controls.halo_scrollbars(self.log_edit)
         layout.addWidget(self.log_edit)
 
         # Medien-Infos rechnen mit Tempo, Durchläufen, Größe usw. → bei Änderung neu
@@ -426,26 +431,26 @@ class SplashPanel(QWidget):
     # ---------------------------------------------------------------- Aufbau
 
     def _build_content_page(self) -> QWidget:
-        page, form = _page()
+        page, form = _page("Text und Statuszeile")
         self.sample_text = SampleText()
         self.sample_text.changed.connect(self.content_changed)
         form.addRow(self.sample_text)
         form.addRow(_note("Derselbe Text wie im Tab „Text & Look“. Beim Build kommen die Werte aus der Build-Info."))
-        self.link_url = QLineEdit()
+        self.link_url = controls.LineEdit()
         self.link_url.setPlaceholderText("https://… (leer: aus git)")
         self.link_url.setToolTip("Ziel des Links im Splash; wird nicht eingebrannt")
-        git_btn = QPushButton("Aus Git")
+        git_btn = controls.Button("Aus Git")
         git_btn.setToolTip("Link-Text und URL vom aktuellen Commit im Repository des Mediums")
         git_btn.clicked.connect(self.fill_from_git)
         url_row = QHBoxLayout()
         url_row.addWidget(self.link_url, 1)
         url_row.addWidget(git_btn)
         form.addRow("Link-URL:", url_row)
-        self.message_edit = QLineEdit()
+        self.message_edit = controls.LineEdit()
         self.message_edit.setPlaceholderText("leer = keine")
         self.message_edit.setToolTip("Statuszeile per set_message() – bleibt auch mit Overlay Laufzeit-Text")
         form.addRow("Statuszeile:", self.message_edit)
-        self.simulate_check = QCheckBox("Statuszeilen wie beim Start durchlaufen")
+        self.simulate_check = controls.CheckBox("Statuszeilen wie beim Start durchlaufen")
         self.simulate_lines = QPlainTextEdit()
         self.simulate_lines.setMaximumHeight(64)
         self.simulate_interval = _spin(50, 60_000, " ms")
@@ -457,31 +462,31 @@ class SplashPanel(QWidget):
         return page
 
     def _build_runtime_page(self) -> QWidget:
-        page, form = _page()
+        page, form = _page("Laufzeit-Text (Start ohne Build)")
         form.addRow(_note("Gilt nur, wenn kein Overlay benutzt wird: beim Start aus dem Quellcode "
                           "und für „Splash zeigen“."))
-        self.system_font = QCheckBox("Systemschrift (font_family=None)")
-        self.font_combo = QFontComboBox()
-        self.font_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.font_combo.setMinimumContentsLength(10)
+        self.system_font = controls.CheckBox("Systemschrift (font_family=None)")
+        self.font_combo = controls.Dropdown()
+        self.font_combo.addItems(sorted(set(QFontDatabase.families()), key=str.lower))
+        controls.narrow(self.font_combo, 10)
         self.system_font.toggled.connect(lambda on: self.font_combo.setEnabled(not on))
         self.font_size = _dspin(4, 200, 1, 1)
         self.title_scale = _dspin(0.1, 5, 0.05)
         self.message_scale = _dspin(0.1, 5, 0.05)
-        self.bold = QCheckBox("fett")
+        self.bold = controls.CheckBox("fett")
         self.text_color = ColorEdit()
         self.outline_color = ColorEdit()
         self.outline_px = _dspin(0, 20, 0.5, 1)
         self.link_color = ColorEdit()
-        self.version_format = QLineEdit()
+        self.version_format = controls.LineEdit()
         self.version_format.setToolTip("Gilt auch für den eingebrannten Text – Platzhalter {version}")
         self.pos_x = _dspin(0, 1, 0.005, 3)
         self.pos_y = _dspin(0, 1, 0.005, 3)
-        self.alignment = QComboBox()
+        self.alignment = controls.Dropdown()
         for name, _flag in ALIGNMENTS:
             self.alignment.addItem(name)
-        self.follow_tracking = QCheckBox("Text folgt der Fläche (follow_tracking)")
-        self.use_overlay = QCheckBox("Overlay vom Build benutzen (use_overlay)")
+        self.follow_tracking = controls.CheckBox("Text folgt der Fläche (follow_tracking)")
+        self.use_overlay = controls.CheckBox("Overlay vom Build benutzen (use_overlay)")
 
         form.addRow("Schrift:", self.system_font)
         form.addRow("", self.font_combo)
@@ -504,21 +509,21 @@ class SplashPanel(QWidget):
         return page
 
     def _build_playback_page(self) -> QWidget:
-        page, form = _page()
+        page, form = _page("Ablauf und Schließen")
         self.loop_count = _spin(0, 9999)
         self.loop_count.setSpecialValueText("endlos (0)")
-        self.close_when_done = QCheckBox("nach dem letzten Durchlauf schließen")
+        self.close_when_done = controls.CheckBox("nach dem letzten Durchlauf schließen")
         self.loop_count.valueChanged.connect(lambda n: self.close_when_done.setEnabled(n > 0))
         self.speed = _spin(1, 1000, " %")
-        self.auto_close_check = QCheckBox("automatisch schließen nach")
+        self.auto_close_check = controls.CheckBox("automatisch schließen nach")
         self.auto_close_ms = _spin(0, 600_000, " ms")
         self.auto_close_check.toggled.connect(self.auto_close_ms.setEnabled)
         auto_row = QHBoxLayout()
         auto_row.addWidget(self.auto_close_check)
         auto_row.addWidget(self.auto_close_ms, 1)
-        self.close_on_click = QCheckBox("Klick schließt (close_on_click)")
-        self.open_links = QCheckBox("Link im Browser öffnen (open_links)")
-        self.close_on_link = QCheckBox("nach Link-Klick schließen (close_on_link)")
+        self.close_on_click = controls.CheckBox("Klick schließt (close_on_click)")
+        self.open_links = controls.CheckBox("Link im Browser öffnen (open_links)")
+        self.close_on_link = controls.CheckBox("nach Link-Klick schließen (close_on_link)")
 
         form.addRow("Durchläufe:", self.loop_count)
         form.addRow("", self.close_when_done)
@@ -530,38 +535,38 @@ class SplashPanel(QWidget):
         return page
 
     def _build_window_page(self) -> QWidget:
-        page, form = _page()
+        page, form = _page("Fenster und Animation")
         self.intro_ms = _spin(0, 10_000, " ms")
         self.settle_ms = _spin(0, 10_000, " ms")
         self.fade_ms = _spin(0, 10_000, " ms")
         self.start_scale = _dspin(0.05, 3, 0.01)
         self.overshoot_scale = _dspin(0.05, 3, 0.01)
-        self.size_check = QCheckBox("begrenzen")
+        self.size_check = controls.CheckBox("begrenzen")
         self.size_w = _spin(1, 10_000, " px")
         self.size_h = _spin(1, 10_000, " px")
         self.size_check.toggled.connect(self.size_w.setEnabled)
         self.size_check.toggled.connect(self.size_h.setEnabled)
         size_row = QHBoxLayout()
-        size_row.addWidget(self.size_check)
         size_row.addWidget(self.size_w, 1)
         size_row.addWidget(QLabel("×"))
         size_row.addWidget(self.size_h, 1)
         self.vertical_offset = _spin(-5000, 5000, " px")
-        self.stay_on_top = QCheckBox("immer im Vordergrund (stay_on_top)")
-        self.cache_all = QCheckBox("alle Frames im RAM (cache_all_frames)")
+        self.stay_on_top = controls.CheckBox("immer im Vordergrund (stay_on_top)")
+        self.cache_all = controls.CheckBox("alle Frames im RAM (cache_all_frames)")
         self.png_fps = _spin(1, 240, " fps")
         self.png_buffer = _spin(1, 100_000, " Frames")
-        self.display_mode = QComboBox()
+        self.display_mode = controls.Dropdown()
         for text, _key in DISPLAY_MODES:
             self.display_mode.addItem(text)
-        self.no_media = QCheckBox("ohne Medium (nur Text)")
+        self.no_media = controls.CheckBox("ohne Medium (nur Text)")
 
         form.addRow("Intro:", self.intro_ms)
         form.addRow("Settle:", self.settle_ms)
         form.addRow("Fade:", self.fade_ms)
         form.addRow("Start-Scale:", self.start_scale)
         form.addRow("Overshoot:", self.overshoot_scale)
-        form.addRow("Max. Größe:", size_row)
+        form.addRow("Max. Größe:", self.size_check)
+        form.addRow("Breite × Höhe:", size_row)
         form.addRow("Versatz senkrecht:", self.vertical_offset)
         form.addRow("", self.stay_on_top)
         form.addRow("", self.cache_all)
@@ -572,7 +577,7 @@ class SplashPanel(QWidget):
         return page
 
     def _build_info_page(self) -> QWidget:
-        page, form = _page()
+        page, form = _page("Medien-Infos")
         self._info: dict[str, QLabel] = {}
         for key, caption in INFO_ROWS:
             value = QLabel("–")
@@ -601,7 +606,9 @@ class SplashPanel(QWidget):
         self.system_font.setChecked(cfg.font_family is None)
         self.font_combo.setEnabled(cfg.font_family is not None)
         if cfg.font_family:
-            self.font_combo.setCurrentFont(QFont(cfg.font_family))
+            if self.font_combo.findText(cfg.font_family) < 0:
+                self.font_combo.addItem(cfg.font_family)
+            self.font_combo.setCurrentText(cfg.font_family)
         self.font_size.setValue(cfg.font_size_pt)
         self.title_scale.setValue(cfg.title_scale)
         self.message_scale.setValue(cfg.message_scale)
@@ -670,7 +677,7 @@ class SplashPanel(QWidget):
             follow_tracking=self.follow_tracking.isChecked(),
             use_overlay=self.use_overlay.isChecked(),
             text_alignment=ALIGNMENTS[self.alignment.currentIndex()][1],
-            font_family=None if self.system_font.isChecked() else self.font_combo.currentFont().family(),
+            font_family=None if self.system_font.isChecked() else self.font_combo.currentText(),
             font_size_pt=self.font_size.value(),
             title_scale=self.title_scale.value(),
             message_scale=self.message_scale.value(),

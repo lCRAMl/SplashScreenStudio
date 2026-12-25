@@ -24,9 +24,9 @@ from pathlib import Path
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication, QMainWindow
 
-from splash_studio.gui.media import ASSETS_DIR, absolute
+from splash_studio.gui.media import absolute
 
-DEFAULT_MEDIA = ASSETS_DIR / "splashvid" / "splash_ChristinaRicci2.webp"
+APP_NAME = "SplashScreenStudio"
 DEMO_NAME = "Gallery Downloader"
 DEMO_VERSION = "0.41"
 DEMO_MESSAGES = ["Lade Einstellungen …", "Verbinde …", "Bereit"]
@@ -82,7 +82,7 @@ def run_without_gui(args: argparse.Namespace, app: QApplication) -> int:
         DEMO_NAME,
         version=DEMO_VERSION,
         link=info.to_link() if info else None,
-        animation=absolute(args.media) if args.media else DEFAULT_MEDIA,
+        animation=absolute(args.media),
         config=SplashConfig(
             auto_close_ms=args.auto_close,
             loop_count=args.loop_count or 0,
@@ -106,12 +106,18 @@ def run_without_gui(args: argparse.Namespace, app: QApplication) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.no_gui and args.media is None:
+        raise SystemExit("--no-gui braucht ein MEDIUM, z. B.: splash-studio assets\\splash.webp --no-gui")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     app = QApplication.instance() or QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
     if args.no_gui:
         return run_without_gui(args, app)
 
+    from splash_studio.gui.theme import apply_theme
     from splash_studio.gui.window import MainWindow
+
+    apply_theme(app)                  # vor dem Bau der Fenster
 
     window = MainWindow()
     apply_args(window, args)

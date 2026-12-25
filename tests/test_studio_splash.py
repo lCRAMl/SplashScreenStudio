@@ -10,7 +10,7 @@ pytest.importorskip("PIL.Image")
 
 from PyQt6.QtCore import Qt  # noqa: E402
 from PyQt6.QtGui import QGuiApplication  # noqa: E402
-from PyQt6.QtWidgets import QApplication, QMessageBox  # noqa: E402
+from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from splash_studio import app as splash_studio  # noqa: E402
 from qt_splash import SplashConfig, load_project, project_path, save_project  # noqa: E402
@@ -24,9 +24,6 @@ from test_bake import make_video  # noqa: E402
 
 @pytest.fixture
 def window(qtbot, tmp_path, monkeypatch):
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Discard)
-    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: None)
-    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: None)
     win = MainWindow(assets_dir=tmp_path, work_dir=tmp_path / "work")
     qtbot.addWidget(win)
     win.resize(1300, 850)

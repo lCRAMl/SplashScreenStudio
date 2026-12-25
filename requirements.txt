@@ -2,5 +2,6 @@
 #   pip install -r requirements.txt
 #   pip install -e ".[test]"
 # Für die Entwicklung danach die Nachbarprojekte editierbar darüber installieren:
-#   pip install -e ..\SplashScreenPython
+#   pip install -e ..\SplashScreenPython ..\QtControlsPyRS
 qt-splash @ git+https://github.com/lCRAMl/SplashScreenPython.git
+qt-controls-pyrs @ git+https://github.com/lCRAMl/QtControlsPyRS.git

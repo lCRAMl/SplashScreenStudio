@@ -1,10 +1,9 @@
-"""
-convert_png_sequence_to_webp.py
+"""PNG-Sequenz (mit Alpha-Kanal) → ein animiertes WebP.
 
-Konvertiert eine PNG-Sequenz (mit Alpha-Kanal) in eine einzige animated WebP-Datei.
-Behält Transparenz, dramatisch kleinere Dateigröße.
-
-Voraussetzung:  pip install Pillow PyQt6
+Behält die Transparenz, auf Wunsch verkleinert (längste Seite), mit Fortschritt
+pro encodiertem Frame, Restzeit und Abbrechen. ``ConvertPanel`` ist die
+Oberfläche dafür – im eigenen Fenster (``splash-convert``) und als Schritt
+„Video“ im Studio.
 """
 
 from __future__ import annotations
@@ -25,33 +24,26 @@ from PyQt6.QtCore import QThread, QTimer, Qt, pyqtSignal as Signal
 from PyQt6.QtGui import QCloseEvent
 from PyQt6.QtWidgets import (
     QApplication,
-    QCheckBox,
     QFileDialog,
-    QFormLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QMainWindow,
-    QMessageBox,
     QPlainTextEdit,
     QProgressBar,
-    QPushButton,
-    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
 
+from .gui import controls
+from .gui.settings import CONVERTER_DEFAULTS, StudioSettings
 
-# ───────────── Default-Config ──────────────────────────────────────────────
-SRC_FOLDER  = r"C:\Users\silence\Desktop\png_export"
-DST_FILE    = r"assets\splashvid\splash_ChristinaRicci2.webp"
-
-FPS         = 30      # Wiedergabe-FPS  (Frame-Delay = 1000/FPS ms)
-QUALITY     = 80      # 0–100  (85–92 ist meist optisch verlustfrei für UI-Animationen)
-LOSSLESS    = True    # True = verlustfrei (größer, aber pixelgenau)
-METHOD      = 6       # 0–6  (6 = langsam aber beste Kompression)
-LOOP        = 0       # 0 = Endlosschleife
+# ───────────── Standardwerte ────────────────────────────────────────────────
+FPS         = CONVERTER_DEFAULTS["fps"]        # Wiedergabe-FPS  (Frame-Delay = 1000/FPS ms)
+QUALITY     = CONVERTER_DEFAULTS["quality"]    # 0–100  (85–92 ist meist optisch verlustfrei)
+LOSSLESS    = CONVERTER_DEFAULTS["lossless"]   # True = verlustfrei (größer, aber pixelgenau)
+METHOD      = CONVERTER_DEFAULTS["method"]     # 0–6  (6 = langsam aber beste Kompression)
+LOOP        = CONVERTER_DEFAULTS["loop"]       # 0 = Endlosschleife
+MAX_SIZE    = CONVERTER_DEFAULTS["max_size"]   # längste Seite in px, 0 = Originalgröße
 # ──────────────────────────────────────────────────────────────────────────────
 
 ETA_WINDOW      = 40   # Restzeit aus der mittleren Dauer der letzten N Frames
@@ -71,8 +63,22 @@ def _natural_sort_key(p: Path) -> list:
     return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", p.name)]
 
 
-def _load_frame(path: Path) -> Image.Image:
-    return Image.open(path).convert("RGBA")
+def scaled_size(size: tuple[int, int], max_size: int) -> tuple[int, int]:
+    """Größe mit höchstens ``max_size`` px an der längsten Seite (0 = unverändert)."""
+    width, height = size
+    if max_size <= 0 or max(width, height) <= max_size:
+        return width, height
+    scale = max_size / max(width, height)
+    return max(1, round(width * scale)), max(1, round(height * scale))
+
+
+def _load_frame(path: Path, max_size: int = 0) -> Image.Image:
+    image = Image.open(path).convert("RGBA")
+    target = scaled_size(image.size, max_size)
+    if target != image.size:
+        # vormultipliziert verkleinern: an transparenten Kanten keine Farbsäume
+        image = image.convert("RGBa").resize(target, Image.Resampling.LANCZOS).convert("RGBA")
+    return image
 
 
 def _worker_count() -> int:
@@ -246,8 +252,11 @@ def convert(
     log: Callable[[str], None] = print,
     progress: Callable[[str, int, int], None] | None = None,
     should_cancel: Callable[[], bool] | None = None,
+    max_size: int = MAX_SIZE,
 ) -> None:
-    """progress(phase, current, total) wird optional aufgerufen:
+    """``max_size``: längste Seite in px; größere Frames werden beim Laden verkleinert (0 = Original).
+
+    progress(phase, current, total) wird optional aufgerufen:
     phase="loading"  → current/total = geladene/gesamte Frames
     phase="encoding" → current/total = encodierte/gesamte Frames
     phase="done"     → current=total=1
@@ -281,7 +290,7 @@ def convert(
         progress("loading", 0, total)
 
     with ThreadPoolExecutor(max_workers=workers) as executor:
-        future_to_index = {executor.submit(_load_frame, f): i for i, f in enumerate(files)}
+        future_to_index = {executor.submit(_load_frame, f, max_size): i for i, f in enumerate(files)}
         try:
             for future in as_completed(future_to_index):
                 index = future_to_index[future]
@@ -300,9 +309,12 @@ def convert(
     load_seconds = time.monotonic() - run_start
     width, height = frames[0].size
     ram_mb = sum(f.width * f.height * 4 for f in frames) / 1024 / 1024
+    with Image.open(files[0]) as first:
+        original = first.size
+    resized = f" (verkleinert von {original[0]}×{original[1]})" if original != (width, height) else ""
     log(
         f"{total} Frames geladen in {_short_seconds(load_seconds)} · "
-        f"{width}×{height} px · ca. {ram_mb:.0f} MB im RAM"
+        f"{width}×{height} px{resized} · ca. {ram_mb:.0f} MB im RAM"
     )
 
     duration_ms = int(round(1000 / fps))
@@ -387,7 +399,7 @@ class ConvertWorker(QThread):
     cancelled = Signal()
     failed = Signal(str)
 
-    def __init__(self, src_folder, dst_file, fps, quality, lossless, method, loop):
+    def __init__(self, src_folder, dst_file, fps, quality, lossless, method, loop, max_size=MAX_SIZE):
         super().__init__()
         self.src_folder = src_folder
         self.dst_file = dst_file
@@ -396,6 +408,7 @@ class ConvertWorker(QThread):
         self.lossless = lossless
         self.method = method
         self.loop = loop
+        self.max_size = max_size
 
     def run(self) -> None:
         try:
@@ -410,12 +423,29 @@ class ConvertWorker(QThread):
                 log=self.log_line.emit,
                 progress=self.progress.emit,
                 should_cancel=self.isInterruptionRequested,
+                max_size=self.max_size,
             )
             self.finished_ok.emit()
         except ConversionCancelled:
             self.cancelled.emit()
         except Exception as exc:  # noqa: BLE001
             self.failed.emit(str(exc))
+
+
+def describe_sequence(folder: Path) -> str:
+    """Kurzinfo zu einem PNG-Ordner: Anzahl, Größe, MB."""
+    if not folder.is_dir():
+        return "Ordner nicht gefunden" if str(folder) not in ("", ".") else "–"
+    files = sorted(folder.glob("*.png"), key=_natural_sort_key)
+    if not files:
+        return "keine PNG-Dateien im Ordner"
+    try:
+        with Image.open(files[0]) as first:
+            size = f"{first.width}×{first.height} px, {first.mode}"
+    except OSError as exc:
+        size = f"erstes Bild nicht lesbar ({exc})"
+    megabytes = sum(f.stat().st_size for f in files) / 1024 / 1024
+    return f"{len(files)} PNGs · {size} · {_decimal(megabytes, 1)} MB"
 
 
 WINDOW_TITLE = "PNG-Sequenz → animiertes WebP"
@@ -433,12 +463,23 @@ STATUS_ROWS = [
 ]
 
 
-class MainWindow(QMainWindow):
-    def __init__(self) -> None:
-        super().__init__()
-        self.setWindowTitle(WINDOW_TITLE)
-        self.resize(720, 760)
+class ConvertPanel(QWidget):
+    """Quellordner, Ziel, Optionen, Fortschritt mit Restzeit, Log.
 
+    ``converted(Path)`` meldet die fertige .webp, ``title_hint(str)`` einen
+    kurzen Fortschrittstext für Fenstertitel oder Statuszeile ("" = ruhig).
+    Optionen und zuletzt benutzte Ordner merkt sich ``settings``.
+    """
+
+    converted = Signal(object)
+    title_hint = Signal(str)
+    running_changed = Signal(bool)
+
+    def __init__(self, settings: StudioSettings | None = None, *, popups: bool = True,
+                 parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.settings = settings
+        self.popups = popups              # Erfolg/Fehler zusätzlich als Meldung (eigenes Fenster)
         self.worker: ConvertWorker | None = None
         self._phase: str | None = None
         self._eta: EtaEstimator | None = None
@@ -446,78 +487,85 @@ class MainWindow(QMainWindow):
         self._settings_text = ""
         self._completed: list[str] = []
         self._cancel_requested = False
+        self._auto_dst = True             # Ziel folgt dem Quellordner, bis man es selbst ändert
 
         # Zählt Restzeit und vergangene Zeit auch weiter, während ein Frame dauert
         self._tick = QTimer(self)
         self._tick.setInterval(REFRESH_MS)
         self._tick.timeout.connect(self._refresh_status)
 
-        central = QWidget()
-        self.setCentralWidget(central)
-        root = QVBoxLayout(central)
+        options = settings.converter_options() if settings is not None else dict(CONVERTER_DEFAULTS)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
 
         # ── Pfade ──
-        paths_box = QGroupBox("Pfade")
-        paths_layout = QFormLayout(paths_box)
-
-        self.src_edit = QLineEdit(SRC_FOLDER)
-        src_row = QHBoxLayout()
-        src_browse = QPushButton("Durchsuchen …")
+        paths_box = controls.GroupBox("PNG-Sequenz → WebP")
+        paths_layout = controls.form(paths_box)
+        self.src_edit = controls.LineEdit(settings.last_dir("png_source") if settings else "")
+        self.src_edit.setPlaceholderText("Ordner mit den PNG-Frames")
+        src_browse = controls.Button("Ordner …")
         src_browse.clicked.connect(self._browse_src)
-        src_row.addWidget(self.src_edit)
+        src_row = QHBoxLayout()
+        src_row.addWidget(self.src_edit, 1)
         src_row.addWidget(src_browse)
-        paths_layout.addRow("Quellordner (PNGs):", src_row)
+        paths_layout.addRow("Quelle:", src_row)
+        self.src_info = QLabel("–")
+        self.src_info.setWordWrap(True)
+        self.src_info.setStyleSheet("color: #8b949e;")
+        paths_layout.addRow("", self.src_info)
 
-        self.dst_edit = QLineEdit(DST_FILE)
-        dst_row = QHBoxLayout()
-        dst_browse = QPushButton("Speichern unter …")
+        self.dst_edit = controls.LineEdit("")
+        self.dst_edit.setPlaceholderText("Ziel-Datei (.webp), z. B. im assets-Ordner des Programms")
+        dst_browse = controls.Button("Speichern unter …")
         dst_browse.clicked.connect(self._browse_dst)
-        dst_row.addWidget(self.dst_edit)
+        dst_row = QHBoxLayout()
+        dst_row.addWidget(self.dst_edit, 1)
         dst_row.addWidget(dst_browse)
-        paths_layout.addRow("Ziel-Datei (.webp):", dst_row)
-
+        paths_layout.addRow("Ziel:", dst_row)
         root.addWidget(paths_box)
 
         # ── Optionen ──
-        opts_box = QGroupBox("Optionen")
-        opts_layout = QFormLayout(opts_box)
-
-        self.fps_spin = QSpinBox()
+        opts_box = controls.GroupBox("Optionen")
+        opts_layout = controls.form(opts_box)
+        self.size_spin = controls.SpinBox()
+        self.size_spin.setRange(0, 8192)
+        self.size_spin.setSingleStep(16)
+        self.size_spin.setSuffix(" px")
+        self.size_spin.setSpecialValueText("Originalgröße")
+        self.size_spin.setValue(int(options["max_size"]))
+        self.size_spin.setToolTip("Längste Seite; größere Frames werden beim Laden verkleinert")
+        opts_layout.addRow("Längste Seite:", self.size_spin)
+        self.fps_spin = controls.SpinBox()
         self.fps_spin.setRange(1, 240)
-        self.fps_spin.setValue(FPS)
+        self.fps_spin.setValue(int(options["fps"]))
         opts_layout.addRow("FPS:", self.fps_spin)
-
-        self.quality_spin = QSpinBox()
-        self.quality_spin.setRange(0, 100)
-        self.quality_spin.setValue(QUALITY)
-        opts_layout.addRow("Quality (0–100):", self.quality_spin)
-
-        self.lossless_check = QCheckBox("Verlustfrei (lossless)")
-        self.lossless_check.setChecked(LOSSLESS)
-        self.lossless_check.toggled.connect(
-            lambda checked: self.quality_spin.setEnabled(not checked)
-        )
-        self.quality_spin.setEnabled(not LOSSLESS)
+        self.lossless_check = controls.CheckBox("Verlustfrei (lossless)")
+        self.lossless_check.setChecked(bool(options["lossless"]))
         opts_layout.addRow("", self.lossless_check)
-
-        self.method_spin = QSpinBox()
+        self.quality_spin = controls.SpinBox()
+        self.quality_spin.setRange(0, 100)
+        self.quality_spin.setValue(int(options["quality"]))
+        self.quality_spin.setEnabled(not self.lossless_check.isChecked())
+        self.lossless_check.toggled.connect(lambda checked: self.quality_spin.setEnabled(not checked))
+        opts_layout.addRow("Quality (0–100):", self.quality_spin)
+        self.method_spin = controls.SpinBox()
         self.method_spin.setRange(0, 6)
-        self.method_spin.setValue(METHOD)
-        opts_layout.addRow("Method (0–6, 6=beste Kompression):", self.method_spin)
-
-        self.loop_spin = QSpinBox()
+        self.method_spin.setValue(int(options["method"]))
+        self.method_spin.setToolTip("0 = schnell, 6 = langsam, aber beste Kompression")
+        opts_layout.addRow("Method (0–6):", self.method_spin)
+        self.loop_spin = controls.SpinBox()
         self.loop_spin.setRange(0, 999)
-        self.loop_spin.setValue(LOOP)
         self.loop_spin.setSpecialValueText("Endlos (0)")
-        opts_layout.addRow("Loop (0=endlos):", self.loop_spin)
-
+        self.loop_spin.setValue(int(options["loop"]))
+        opts_layout.addRow("Loop in der Datei:", self.loop_spin)
         root.addWidget(opts_box)
 
         # ── Start/Abbrechen ──
         buttons_row = QHBoxLayout()
-        self.convert_btn = QPushButton("Konvertieren")
+        self.convert_btn = controls.BusyButton("Konvertieren")
+        self.convert_btn.setBusyText("Konvertiere …")
         self.convert_btn.clicked.connect(self._start_conversion)
-        self.cancel_btn = QPushButton("Abbrechen")
+        self.cancel_btn = controls.Button("Abbrechen")
         self.cancel_btn.setEnabled(False)
         self.cancel_btn.clicked.connect(self._cancel_conversion)
         buttons_row.addWidget(self.convert_btn, 1)
@@ -532,8 +580,8 @@ class MainWindow(QMainWindow):
         root.addWidget(self.progress_bar)
 
         # ── Status (Details zum Fortschritt) ──
-        status_box = QGroupBox("Status")
-        status_layout = QFormLayout(status_box)
+        status_box = controls.GroupBox("Status")
+        status_layout = controls.form(status_box)
         self._status: dict[str, QLabel] = {}
         for key, caption in STATUS_ROWS:
             value = QLabel("–")
@@ -547,12 +595,38 @@ class MainWindow(QMainWindow):
         root.addWidget(QLabel("Log:"))
         self.log_edit = QPlainTextEdit()
         self.log_edit.setReadOnly(True)
-        root.addWidget(self.log_edit)
+        controls.halo_scrollbars(self.log_edit)
+        root.addWidget(self.log_edit, 1)
+
+        self.src_edit.textChanged.connect(self._source_changed)
+        self.dst_edit.textEdited.connect(lambda _text: setattr(self, "_auto_dst", False))
+        self._source_changed()
+
+    # -- Pfade -----------------------------------------------------------------------
+
+    def set_source(self, folder: str | Path) -> None:
+        self.src_edit.setText(str(folder))
+
+    def set_target(self, file: str | Path) -> None:
+        self.dst_edit.setText(str(file))
+        self._auto_dst = False
+
+    def suggested_target(self, folder: Path) -> Path:
+        """``<letzter Zielordner bzw. neben dem Quellordner>/<Ordnername>.webp``."""
+        last = self.settings.last_dir("webp_target") if self.settings is not None else ""
+        base = Path(last) if last and Path(last).is_dir() else folder.parent
+        return base / f"{folder.name}.webp"
+
+    def _source_changed(self) -> None:
+        text = self.src_edit.text().strip()
+        folder = Path(text) if text else None
+        self.src_info.setText(describe_sequence(folder) if folder is not None else "–")
+        if folder is not None and folder.is_dir() and (self._auto_dst or not self.dst_edit.text().strip()):
+            self.dst_edit.setText(str(self.suggested_target(folder)))
+            self._auto_dst = True
 
     def _browse_src(self) -> None:
-        folder = QFileDialog.getExistingDirectory(
-            self, "Quellordner wählen", self.src_edit.text()
-        )
+        folder = QFileDialog.getExistingDirectory(self, "Ordner mit den PNG-Frames wählen", self.src_edit.text())
         if folder:
             self.src_edit.setText(folder)
 
@@ -561,11 +635,33 @@ class MainWindow(QMainWindow):
             self, "Ziel-Datei wählen", self.dst_edit.text(), "WebP-Dateien (*.webp)"
         )
         if file:
-            self.dst_edit.setText(file)
+            self.set_target(file)
+
+    # -- Ablauf ----------------------------------------------------------------------
+
+    def options(self) -> dict:
+        return {
+            "fps": self.fps_spin.value(),
+            "quality": self.quality_spin.value(),
+            "lossless": self.lossless_check.isChecked(),
+            "method": self.method_spin.value(),
+            "loop": self.loop_spin.value(),
+            "max_size": self.size_spin.value(),
+        }
+
+    def is_running(self) -> bool:
+        return self.worker is not None and self.worker.isRunning()
 
     def _start_conversion(self) -> None:
-        if self.worker is not None and self.worker.isRunning():
+        if self.is_running():
             return
+        options = self.options()
+        if self.settings is not None:
+            self.settings.set_converter_options(options)
+            if self.src_edit.text().strip():
+                self.settings.set_last_dir("png_source", self.src_edit.text().strip())
+            if self.dst_edit.text().strip():
+                self.settings.set_last_dir("webp_target", str(Path(self.dst_edit.text().strip()).parent))
 
         self.log_edit.clear()
         self.progress_bar.setRange(0, 1)
@@ -576,11 +672,12 @@ class MainWindow(QMainWindow):
         self._started_at = time.monotonic()
         self._completed = []
         self._cancel_requested = False
-        mode = "verlustfrei" if self.lossless_check.isChecked() else f"Quality {self.quality_spin.value()}"
-        loop = self.loop_spin.value()
+        mode = "verlustfrei" if options["lossless"] else f"Quality {options['quality']}"
+        loop = options["loop"]
+        size = f", längste Seite {options['max_size']} px" if options["max_size"] else ""
         self._settings_text = (
-            f"{mode}, Method {self.method_spin.value()}, {self.fps_spin.value()} fps, "
-            f"Loop {'endlos' if loop == 0 else loop}"
+            f"{mode}, Method {options['method']}, {options['fps']} fps, "
+            f"Loop {'endlos' if loop == 0 else loop}{size}"
         )
         for value in self._status.values():
             value.setText("–")
@@ -590,11 +687,12 @@ class MainWindow(QMainWindow):
         self.worker = ConvertWorker(
             src_folder=self.src_edit.text(),
             dst_file=self.dst_edit.text(),
-            fps=self.fps_spin.value(),
-            quality=self.quality_spin.value(),
-            lossless=self.lossless_check.isChecked(),
-            method=self.method_spin.value(),
-            loop=self.loop_spin.value(),
+            fps=options["fps"],
+            quality=options["quality"],
+            lossless=options["lossless"],
+            method=options["method"],
+            loop=options["loop"],
+            max_size=options["max_size"],
         )
         self.worker.log_line.connect(self._append_log)
         self.worker.progress.connect(self._on_progress)
@@ -604,7 +702,7 @@ class MainWindow(QMainWindow):
         self.worker.start()
 
     def _cancel_conversion(self) -> None:
-        if self.worker is None or not self.worker.isRunning():
+        if not self.is_running():
             return
         self.worker.requestInterruption()
         self._cancel_requested = True
@@ -615,16 +713,18 @@ class MainWindow(QMainWindow):
 
     def _set_running(self, running: bool) -> None:
         self.convert_btn.setEnabled(not running)
-        self.convert_btn.setText("Konvertiere …" if running else "Konvertieren")
         self.cancel_btn.setEnabled(running)
         self.cancel_btn.setText("Abbrechen")
         if running:
+            self.convert_btn.start_busy()
             self._tick.start()
         else:
+            self.convert_btn.stop_busy()
             self._tick.stop()
             self._phase = None
             self._eta = None
-            self.setWindowTitle(WINDOW_TITLE)
+            self.title_hint.emit("")
+        self.running_changed.emit(running)
 
     def _append_log(self, line: str) -> None:
         self.log_edit.appendPlainText(line)
@@ -702,7 +802,7 @@ class MainWindow(QMainWindow):
             f"Schritt 1/2 · Lade {eta.done}/{eta.total} Frames · {percent} % · "
             f"{self._rest_short(eta, remaining)} · vergangen {elapsed}"
         )
-        self.setWindowTitle(f"Laden {percent} % – {WINDOW_TITLE}")
+        self.title_hint.emit(f"Laden {percent} %")
         self._set_status(
             phase=f"1/2 · PNGs laden ({_worker_count()} Threads parallel)",
             progress=f"{eta.done} von {eta.total} Frames geladen ({percent} %)",
@@ -728,7 +828,7 @@ class MainWindow(QMainWindow):
             f"Schritt 2/2 · Encodiere {done}/{total} Frames · {percent} % · {rest} · vergangen {elapsed}"
         )
         title_rest = f" · {rest}" if remaining is not None else ""
-        self.setWindowTitle(f"{percent} %{title_rest} · Encodiere – {WINDOW_TITLE}")
+        self.title_hint.emit(f"{percent} %{title_rest} · Encodiere")
 
         if left > 0:
             frame = f"Frame {done + 1} von {total} wird encodiert, seit {_short_seconds(now - eta.last_update)}"
@@ -788,7 +888,10 @@ class MainWindow(QMainWindow):
         self._set_running(False)
         total = format_duration(time.monotonic() - self._started_at)
         self.progress_bar.setFormat(f"Fertig · Gesamtdauer {total}")
-        QMessageBox.information(self, "Fertig", "Konvertierung erfolgreich abgeschlossen.")
+        target = Path(self.dst_edit.text())
+        self.converted.emit(target)
+        if self.popups:
+            controls.inform(self, "Fertig", "Konvertierung erfolgreich abgeschlossen.", str(target))
 
     def _on_cancelled(self) -> None:
         self._set_running(False)
@@ -808,28 +911,53 @@ class MainWindow(QMainWindow):
         self.progress_bar.setFormat("Fehler")
         self._set_status(phase=f"Fehler: {message}", frame="–", remaining="–", finish="–")
         self._append_log(f"FEHLER: {message}")
-        QMessageBox.critical(self, "Fehler", message)
+        controls.inform(self, "Fehler", "Konvertierung fehlgeschlagen.", message, kind="error")
+
+    def confirm_close(self) -> bool:
+        """Beim Schließen: läuft eine Konvertierung, nachfragen und sie abbrechen."""
+        if not self.is_running():
+            return True
+        answer = controls.ask(self, "Konvertierung läuft",
+                              "Die Konvertierung läuft noch. Abbrechen und schließen?")
+        if answer != "yes":
+            return False
+        # Wartet höchstens, bis der laufende Frame fertig encodiert ist
+        self.worker.requestInterruption()
+        self.worker.wait()
+        return True
+
+
+class MainWindow(QMainWindow):
+    """``splash-convert``: der Converter in einem eigenen Fenster."""
+
+    def __init__(self, settings: StudioSettings | None = None) -> None:
+        super().__init__()
+        self.setWindowTitle(WINDOW_TITLE)
+        self.resize(720, 820)
+        self.panel = ConvertPanel(settings, popups=True)
+        self.panel.title_hint.connect(
+            lambda hint: self.setWindowTitle(f"{hint} – {WINDOW_TITLE}" if hint else WINDOW_TITLE)
+        )
+        central = QWidget()
+        layout = QVBoxLayout(central)
+        layout.addWidget(self.panel)
+        self.setCentralWidget(central)
 
     def closeEvent(self, event: QCloseEvent | None) -> None:
-        if self.worker is not None and self.worker.isRunning():
-            answer = QMessageBox.question(
-                self,
-                "Konvertierung läuft",
-                "Die Konvertierung läuft noch. Abbrechen und schließen?",
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                if event is not None:
-                    event.ignore()
-                return
-            # Wartet höchstens, bis der laufende Frame fertig encodiert ist
-            self.worker.requestInterruption()
-            self.worker.wait()
+        if not self.panel.confirm_close():
+            if event is not None:
+                event.ignore()
+            return
         super().closeEvent(event)
 
 
 def main() -> None:
+    from .gui.theme import apply_theme
+
     app = QApplication(sys.argv)
-    window = MainWindow()
+    app.setApplicationName("SplashScreenStudio")
+    apply_theme(app)
+    window = MainWindow(StudioSettings())
     window.show()
     sys.exit(app.exec())
 

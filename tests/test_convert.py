@@ -182,12 +182,13 @@ def test_encoding_status_is_verbose(qtbot, monkeypatch):
     monkeypatch.setattr(conv.time, "monotonic", lambda: clock["now"])
     window = conv.MainWindow()
     qtbot.addWidget(window)
-    window._started_at = 95.0
-    window._settings_text = "verlustfrei, Method 6, 30 fps, Loop endlos"
-    status = window._status
+    panel = window.panel
+    panel._started_at = 95.0
+    panel._settings_text = "verlustfrei, Method 6, 30 fps, Loop endlos"
+    status = panel._status
 
-    window._on_progress("encoding", 0, 40)
-    assert window.progress_bar.format() == (
+    panel._on_progress("encoding", 0, 40)
+    assert panel.progress_bar.format() == (
         "Schritt 2/2 · Encodiere 0/40 Frames · 0 % · Restzeit ab Frame 18 … · vergangen 0:00"
     )
     assert "wird ab Frame 18 geschätzt (noch 18 Frames)" in status["remaining"].text()
@@ -195,11 +196,11 @@ def test_encoding_status_is_verbose(qtbot, monkeypatch):
 
     for done in range(1, 21):
         clock["now"] += 1.0  # 1 s pro Frame
-        window._on_progress("encoding", done, 40)
+        panel._on_progress("encoding", done, 40)
     clock["now"] += 0.5  # Frame 21 läuft seit 0,5 s
-    window._refresh_status()
+    panel._refresh_status()
 
-    assert window.progress_bar.format() == (
+    assert panel.progress_bar.format() == (
         "Schritt 2/2 · Encodiere 20/40 Frames · 50 % · noch ~0:20 · vergangen 0:20"
     )
     assert window.windowTitle().startswith("50 % · noch ~0:20 · Encodiere")
@@ -224,47 +225,48 @@ def test_phase_summaries_and_done(qtbot, monkeypatch):
     monkeypatch.setattr(conv.time, "monotonic", lambda: clock["now"])
     window = conv.MainWindow()
     qtbot.addWidget(window)
+    panel = window.panel
 
-    window._on_progress("loading", 0, 10)
-    assert window.progress_bar.format().startswith("Schritt 1/2 · Lade 0/10 Frames")
+    panel._on_progress("loading", 0, 10)
+    assert panel.progress_bar.format().startswith("Schritt 1/2 · Lade 0/10 Frames")
     clock["now"] = 2.0
-    window._on_progress("loading", 10, 10)
-    window._on_progress("encoding", 0, 10)
-    assert window._status["completed"].text() == "Laden: 10 Frames in 2,0 s (5,0 Frames/s)"
+    panel._on_progress("loading", 10, 10)
+    panel._on_progress("encoding", 0, 10)
+    assert panel._status["completed"].text() == "Laden: 10 Frames in 2,0 s (5,0 Frames/s)"
 
     clock["now"] = 22.0
-    window._on_progress("encoding", 10, 10)
-    window._on_progress("done", 1, 1)
-    assert window._status["completed"].text().splitlines() == [
+    panel._on_progress("encoding", 10, 10)
+    panel._on_progress("done", 1, 1)
+    assert panel._status["completed"].text().splitlines() == [
         "Laden: 10 Frames in 2,0 s (5,0 Frames/s)",
         "Encodieren: 10 Frames in 0:20 (2,00 s/Frame · 0,50 Frames/s)",
     ]
-    assert window._status["phase"].text() == "Fertig, WebP geschrieben"
-    assert window._status["progress"].text() == "10 von 10 Frames encodiert (100 %)"
-    assert window._status["remaining"].text() == "–"
+    assert panel._status["phase"].text() == "Fertig, WebP geschrieben"
+    assert panel._status["progress"].text() == "10 von 10 Frames encodiert (100 %)"
+    assert panel._status["remaining"].text() == "–"
 
 
-def test_gui_conversion_runs_to_end(qtbot, frames_folder, tmp_path, monkeypatch):
-    monkeypatch.setattr(conv.QMessageBox, "information", lambda *a, **k: None)
+def test_gui_conversion_runs_to_end(qtbot, frames_folder, tmp_path, dialogs):
     window = conv.MainWindow()
     qtbot.addWidget(window)
-    window.src_edit.setText(str(frames_folder))
-    window.dst_edit.setText(str(tmp_path / "gui.webp"))
-    window.method_spin.setValue(0)
+    panel = window.panel
+    panel.src_edit.setText(str(frames_folder))
+    panel.dst_edit.setText(str(tmp_path / "gui.webp"))
+    panel.method_spin.setValue(0)
 
-    window._start_conversion()
-    assert window.cancel_btn.isEnabled()
-    qtbot.waitUntil(lambda: window.convert_btn.isEnabled(), timeout=30_000)
+    panel._start_conversion()
+    assert panel.cancel_btn.isEnabled()
+    qtbot.waitUntil(lambda: panel.convert_btn.isEnabled(), timeout=30_000)
 
-    assert window.progress_bar.format().startswith("Fertig · Gesamtdauer")
-    assert window._status["phase"].text() == "Fertig, WebP geschrieben"
-    assert "Encodieren: 12 Frames in" in window._status["completed"].text()
+    assert panel.progress_bar.format().startswith("Fertig · Gesamtdauer")
+    assert panel._status["phase"].text() == "Fertig, WebP geschrieben"
+    assert "Encodieren: 12 Frames in" in panel._status["completed"].text()
     assert window.windowTitle() == conv.WINDOW_TITLE
-    assert not window.cancel_btn.isEnabled()
+    assert not panel.cancel_btn.isEnabled()
     assert (tmp_path / "gui.webp").exists()
 
 
-def test_gui_cancel(qtbot, tmp_path, monkeypatch):
+def test_gui_cancel(qtbot, tmp_path, monkeypatch, dialogs):
     # Echte Frames wären zu schnell fertig; der Ersatz läuft, bis der Abbruch ankommt.
     def fake_convert(*_args, progress, should_cancel, **_kwargs):
         progress("encoding", 0, 10)
@@ -276,19 +278,65 @@ def test_gui_cancel(qtbot, tmp_path, monkeypatch):
         raise conv.ConversionCancelled
 
     monkeypatch.setattr(conv, "convert", fake_convert)
-    monkeypatch.setattr(conv.QMessageBox, "critical", lambda *a, **k: None)
     window = conv.MainWindow()
     qtbot.addWidget(window)
-    window.dst_edit.setText(str(tmp_path / "gui.webp"))
+    panel = window.panel
+    panel.dst_edit.setText(str(tmp_path / "gui.webp"))
 
-    window._start_conversion()
-    window._cancel_conversion()
-    assert not window.cancel_btn.isEnabled()
-    assert window.cancel_btn.text() == "Breche ab …"
-    qtbot.waitUntil(lambda: window.convert_btn.isEnabled(), timeout=15_000)
+    panel._start_conversion()
+    panel._cancel_conversion()
+    assert not panel.cancel_btn.isEnabled()
+    assert panel.cancel_btn.text() == "Breche ab …"
+    qtbot.waitUntil(lambda: panel.convert_btn.isEnabled(), timeout=15_000)
 
-    assert window.progress_bar.format() == "Abgebrochen"
-    assert window._status["phase"].text() == "Abgebrochen, die Ziel-Datei wurde nicht verändert"
-    assert "Abgebrochen, die Ziel-Datei wurde nicht verändert." in window.log_edit.toPlainText()
-    assert not window.cancel_btn.isEnabled()
-    assert window.cancel_btn.text() == "Abbrechen"
+    assert panel.progress_bar.format() == "Abgebrochen"
+    assert panel._status["phase"].text() == "Abgebrochen, die Ziel-Datei wurde nicht verändert"
+    assert "Abgebrochen, die Ziel-Datei wurde nicht verändert." in panel.log_edit.toPlainText()
+    assert not panel.cancel_btn.isEnabled()
+    assert panel.cancel_btn.text() == "Abbrechen"
+
+
+def test_scaled_size():
+    assert conv.scaled_size((1440, 1440), 0) == (1440, 1440)
+    assert conv.scaled_size((1440, 1440), 960) == (960, 960)
+    assert conv.scaled_size((960, 1280), 640) == (480, 640)
+    assert conv.scaled_size((64, 48), 100) == (64, 48)            # nie vergrößern
+
+
+def test_max_size_shrinks_frames_and_keeps_transparency(frames_folder, tmp_path):
+    lines = []
+    dst = tmp_path / "small.webp"
+    conv.convert(str(frames_folder), str(dst), method=0, log=lines.append, max_size=32)
+    with Image.open(dst) as result:
+        assert result.size == (32, 24)
+        assert result.n_frames == 12
+        alpha = result.convert("RGBA").getchannel("A")
+        assert alpha.getextrema() == (0, 255)                     # Transparenz bleibt
+    assert "32×24 px (verkleinert von 64×48)" in "\n".join(lines)
+
+
+def test_panel_suggests_target_and_remembers_options(qtbot, frames_folder, tmp_path):
+    from splash_studio.gui.settings import StudioSettings
+
+    settings = StudioSettings()
+    panel = conv.ConvertPanel(settings, popups=False)
+    qtbot.addWidget(panel)
+    panel.set_source(frames_folder)
+    assert panel.dst_edit.text() == str(frames_folder.parent / "frames.webp")
+    assert panel.src_info.text().startswith("12 PNGs · 64×48 px")
+    panel.dst_edit.setText(str(tmp_path / "eigen.webp"))
+    panel.dst_edit.textEdited.emit(panel.dst_edit.text())        # wie getippt
+    panel.set_source(tmp_path)                                    # Ziel bleibt, wie man es gesetzt hat
+    assert panel.dst_edit.text() == str(tmp_path / "eigen.webp")
+
+    panel.set_source(frames_folder)
+    panel.size_spin.setValue(32)
+    panel.fps_spin.setValue(24)
+    panel.method_spin.setValue(0)
+    with qtbot.waitSignal(panel.converted, timeout=30_000) as done:
+        panel._start_conversion()
+    assert done.args == [tmp_path / "eigen.webp"]
+    again = conv.ConvertPanel(StudioSettings(), popups=False)
+    qtbot.addWidget(again)
+    assert (again.size_spin.value(), again.fps_spin.value(), again.method_spin.value()) == (32, 24, 0)
+    assert again.src_edit.text() == str(frames_folder)

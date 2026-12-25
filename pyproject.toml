@@ -9,11 +9,12 @@ description = "Splash-Videos für qt_splash herstellen: PNG-Sequenz → WebP, Fl
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "lCRAMl" }]
-# qt-splash ohne URL: Die Entwicklungsumgebung hat es editierbar installiert, eine URL würde
-# es durch eine Kopie aus git ersetzen. Frisch installieren: siehe requirements.txt.
+# qt-splash und qt-controls-pyrs ohne URL: Die Entwicklungsumgebung hat sie editierbar installiert,
+# eine URL würde sie durch eine Kopie aus git ersetzen. Frisch installieren: siehe requirements.txt.
 dependencies = [
     "PyQt6>=6.5",
     "qt-splash>=1.1",
+    "qt-controls-pyrs>=0.5",
     "numpy>=1.24",
     "opencv-python>=4.8",
     "Pillow>=10",
