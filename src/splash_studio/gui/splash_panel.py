@@ -1,4 +1,4 @@
-"""Tab „Splash“: SplashConfig einstellen und den echten Splash zeigen.
+"""Schritt „Fertigstellen“: SplashConfig einstellen und den echten Splash zeigen.
 
 Zwei Wege, den Splash zu zeigen:
 
@@ -249,7 +249,7 @@ class _LogBridge(QObject):
 
 
 class _QtLogHandler(logging.Handler):
-    """Leitet Meldungen von qt_splash (z. B. „Overlay ignoriert“) ins Log des Tabs."""
+    """Leitet Meldungen von qt_splash (z. B. „Overlay ignoriert“) ins Log."""
 
     def __init__(self, bridge: _LogBridge) -> None:
         super().__init__(logging.INFO)
@@ -306,10 +306,31 @@ def _dspin(minimum: float, maximum: float, step: float, decimals: int = 2) -> co
     return spin
 
 
-def _page(title: str) -> tuple[controls.GroupBox, QFormLayout]:
-    """Ein Bereich des Tabs: Gruppenrahmen mit dichtem Formular."""
-    group = controls.GroupBox(title)
-    return group, controls.form(group)
+def _page(title: str) -> tuple[controls.Section, QFormLayout]:
+    """Ein aufklappbarer Bereich mit dichtem Formular."""
+    section = controls.Section(title)
+    return section, controls.form(section.body)
+
+
+def config_to_dict(config: SplashConfig) -> dict[str, Any]:
+    """Geänderte Werte als JSON-Daten für das Splash-Projekt."""
+    result = {}
+    default = SplashConfig()
+    for item in fields(SplashConfig):
+        value = getattr(config, item.name)
+        if value != getattr(default, item.name):
+            result[item.name] = int(value.value) if isinstance(value, Qt.AlignmentFlag) else \
+                list(value) if isinstance(value, tuple) else value
+    return result
+
+
+def config_from_dict(data: dict[str, Any]) -> SplashConfig:
+    """Umkehrung von ``config_to_dict``; Unbekanntes wird ignoriert. :raises ValueError, TypeError:"""
+    known = {f.name for f in fields(SplashConfig)}
+    values = {k: tuple(v) if isinstance(v, list) else v for k, v in data.items() if k in known}
+    if "text_alignment" in values:
+        values["text_alignment"] = Qt.AlignmentFlag(values["text_alignment"])
+    return SplashConfig(**values)
 
 
 def _note(text: str) -> QLabel:
@@ -348,8 +369,10 @@ class SplashPanel(QWidget):
     show_requested = pyqtSignal()       # F5: Laufzeit-Text
     test_run_requested = pyqtSignal()   # F6: Overlay rechnen wie AUTOBUILD
     content_changed = pyqtSignal()
+    config_changed = pyqtSignal()
+    message = pyqtSignal(str)           # letzte Log-Zeile, für die Statusleiste
 
-    def __init__(self) -> None:
+    def __init__(self, export: QWidget | None = None) -> None:
         super().__init__()
         self._splash: SplashScreen | None = None
         self._shown_at = 0.0
@@ -364,26 +387,39 @@ class SplashPanel(QWidget):
         self._log_handler = _QtLogHandler(self._bridge)
         _attach_log(self._log_handler)
 
-        layout = QVBoxLayout(self)
-        self.show_btn = controls.Button("▶ Splash zeigen (F5)")
-        self.show_btn.setToolTip("Wie beim Start aus dem Quellcode: Text zur Laufzeit, folgt dem Anker auf der Fläche")
-        self.show_btn.clicked.connect(self.show_requested)
-        self.test_btn = controls.BusyButton("▶ Testlauf wie AUTOBUILD (F6)")
-        self.test_btn.setBusyText("Rechne Overlay …")
-        self.test_btn.setToolTip(
-            "Rechnet das Overlay mit genau diesem Text wie der Build (splash_studio.bake) in einen Arbeitsordner "
-            "und zeigt den Splash damit – mit dem aktuellen, auch ungespeicherten Stand"
-        )
-        self.test_btn.clicked.connect(self.test_run_requested)
-        row = QHBoxLayout()
-        row.addWidget(self.show_btn)
-        row.addWidget(self.test_btn)
-        layout.addLayout(row)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        body = QWidget()
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 0, 0)
 
-        self.finish_btn = controls.Button("Schließen")
-        self.finish_btn.setToolTip("finish(): Pop-Down-Animation, danach Signal closed")
+        preview = controls.GroupBox("Splash ansehen")
+        box = QVBoxLayout(preview)
+        self.test_btn = controls.BusyButton("▶ Mit gerechnetem Text (F6)")
+        self.test_btn.setBusyText("Rechne Text …")
+        self.test_btn.setToolTip("So sieht das fertige Programm aus. Rechnet den Text wie der AUTOBUILD in einen Arbeitsordner, "
+                                 "mit dem aktuellen, auch ungespeicherten Stand")
+        self.test_btn.clicked.connect(self.test_run_requested)
+        self.show_btn = controls.Button("▶ Ohne gerechneten Text (F5)")
+        self.show_btn.setToolTip("Wie beim Start aus dem Quellcode: einfacher Text, folgt der Fläche")
+        self.show_btn.clicked.connect(self.show_requested)
+        self.finish_btn = controls.Button("Splash schließen")
+        self.finish_btn.setToolTip("Mit Ausblenden, wie finish() im Programm")
         self.finish_btn.setEnabled(False)
         self.finish_btn.clicked.connect(self.finish_splash)
+        for button in (self.test_btn, self.show_btn, self.finish_btn):
+            box.addWidget(button)
+        box.addWidget(_note("Mit gerechnetem Text sieht es aus wie im gebauten Programm, ohne wie beim Start aus dem Quellcode."))
+        layout.addWidget(preview)
+        if export is not None:
+            layout.addWidget(export)
+
+        layout.addWidget(_note("Weitere Einstellungen des Splash – werden im Projekt gespeichert:"))
+        for builder in (self._build_playback_page, self._build_window_page, self._build_content_page,
+                        self._build_runtime_page, self._build_info_page):
+            layout.addWidget(builder())
+        code = controls.Section("Config-Code und Log")
+        box = QVBoxLayout(code.body)
         copy_btn = controls.Button("Config-Code kopieren")
         copy_btn.setToolTip("SplashConfig(…) mit allen geänderten Werten in die Zwischenablage")
         copy_btn.clicked.connect(self.copy_config_code)
@@ -391,34 +427,25 @@ class SplashPanel(QWidget):
         reset_btn.setToolTip("Alle Werte auf SplashConfig() zurück (der Text bleibt)")
         reset_btn.clicked.connect(self.reset_settings)
         row = QHBoxLayout()
-        row.addWidget(self.finish_btn)
         row.addWidget(copy_btn)
         row.addWidget(reset_btn)
-        layout.addLayout(row)
-
-        body = QWidget()
-        body_layout = QVBoxLayout(body)
-        body_layout.setContentsMargins(0, 0, 0, 0)
-        for builder in (self._build_content_page, self._build_runtime_page, self._build_playback_page,
-                        self._build_window_page, self._build_info_page):
-            body_layout.addWidget(builder())
-        body_layout.addStretch(1)
+        box.addLayout(row)
+        self.log_edit = QPlainTextEdit()
+        self.log_edit.setReadOnly(True)
+        self.log_edit.setMaximumBlockCount(1000)
+        self.log_edit.setFixedHeight(170)
+        controls.halo_scrollbars(self.log_edit)
+        box.addWidget(self.log_edit)
+        layout.addWidget(code)
+        layout.addStretch(1)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         controls.halo_scrollbars(self.scroll)
         self.scroll.setWidget(body)
-        layout.addWidget(self.scroll, 1)
+        outer.addWidget(self.scroll, 1)
         _api_names_to_tooltips(body)
-
-        layout.addWidget(QLabel("Log:"))
-        self.log_edit = QPlainTextEdit()
-        self.log_edit.setReadOnly(True)
-        self.log_edit.setMaximumBlockCount(1000)
-        self.log_edit.setMaximumHeight(150)
-        controls.halo_scrollbars(self.log_edit)
-        layout.addWidget(self.log_edit)
 
         # Medien-Infos rechnen mit Tempo, Durchläufen, Größe usw. → bei Änderung neu
         for spin in (self.loop_count, self.speed, self.size_w, self.size_h, self.png_fps, self.png_buffer):
@@ -427,15 +454,34 @@ class SplashPanel(QWidget):
             box.toggled.connect(self.refresh_info)
         self.version_format.textChanged.connect(self.content_changed)
         self.reset_settings()
+        defaults = SplashConfig()
+        for spin, value in ((self.font_size, defaults.font_size_pt), (self.title_scale, defaults.title_scale),
+                            (self.message_scale, defaults.message_scale), (self.outline_px, defaults.outline_px),
+                            (self.pos_x, defaults.text_position[0]), (self.pos_y, defaults.text_position[1]),
+                            (self.loop_count, defaults.loop_count), (self.speed, defaults.speed_percent),
+                            (self.intro_ms, defaults.intro_ms), (self.settle_ms, defaults.settle_ms),
+                            (self.fade_ms, defaults.fade_ms), (self.start_scale, defaults.start_scale),
+                            (self.overshoot_scale, defaults.overshoot_scale), (self.png_fps, defaults.png_fps),
+                            (self.vertical_offset, defaults.vertical_offset), (self.png_buffer, defaults.png_buffer_frames)):
+            spin.setDefault(value)
+        for spin in (*self.findChildren(controls.SpinBox), *self.findChildren(controls.DoubleSpinBox)):
+            spin.valueChanged.connect(self.config_changed)
+        for check in self.findChildren(controls.CheckBox):
+            check.toggled.connect(self.config_changed)
+        for color in (self.text_color, self.outline_color, self.link_color):
+            color.changed.connect(self.config_changed)
+        for combo in (self.font_combo, self.alignment):
+            combo.currentIndexChanged.connect(self.config_changed)
+        self.version_format.textChanged.connect(self.config_changed)
 
     # ---------------------------------------------------------------- Aufbau
 
     def _build_content_page(self) -> QWidget:
-        page, form = _page("Text und Statuszeile")
+        page, form = _page("Link und Statuszeile")
         self.sample_text = SampleText()
         self.sample_text.changed.connect(self.content_changed)
         form.addRow(self.sample_text)
-        form.addRow(_note("Derselbe Text wie im Tab „Text & Look“. Beim Build kommen die Werte aus der Build-Info."))
+        form.addRow(_note("Derselbe Text wie in Schritt 3. Beim Build kommen die Werte aus der Build-Info."))
         self.link_url = controls.LineEdit()
         self.link_url.setPlaceholderText("https://… (leer: aus git)")
         self.link_url.setToolTip("Ziel des Links im Splash; wird nicht eingebrannt")
@@ -462,7 +508,7 @@ class SplashPanel(QWidget):
         return page
 
     def _build_runtime_page(self) -> QWidget:
-        page, form = _page("Laufzeit-Text (Start ohne Build)")
+        page, form = _page("Text ohne Build (Start aus dem Quellcode)")
         form.addRow(_note("Gilt nur, wenn kein Overlay benutzt wird: beim Start aus dem Quellcode "
                           "und für „Splash zeigen“."))
         self.system_font = controls.CheckBox("Systemschrift (font_family=None)")
@@ -505,7 +551,7 @@ class SplashPanel(QWidget):
         form.addRow("", self.follow_tracking)
         form.addRow("", self.use_overlay)
         form.addRow(_note("text_position (0…1) gilt nur ohne Fläche; mit Fläche sitzt der gewählte Punkt "
-                          "des Textblocks auf dem Anker (Tab „Fläche“, Umschalt + Ziehen)."))
+                          "des Textblocks auf dem Anker (im Bild mit Umschalt + Ziehen)."))
         return page
 
     def _build_playback_page(self) -> QWidget:
@@ -560,11 +606,11 @@ class SplashPanel(QWidget):
             self.display_mode.addItem(text)
         self.no_media = controls.CheckBox("ohne Medium (nur Text)")
 
-        form.addRow("Intro:", self.intro_ms)
-        form.addRow("Settle:", self.settle_ms)
-        form.addRow("Fade:", self.fade_ms)
-        form.addRow("Start-Scale:", self.start_scale)
-        form.addRow("Overshoot:", self.overshoot_scale)
+        form.addRow("Aufploppen:", self.intro_ms)
+        form.addRow("Nachfedern:", self.settle_ms)
+        form.addRow("Ausblenden:", self.fade_ms)
+        form.addRow("Startgröße:", self.start_scale)
+        form.addRow("Überschwingen:", self.overshoot_scale)
         form.addRow("Max. Größe:", self.size_check)
         form.addRow("Breite × Höhe:", size_row)
         form.addRow("Versatz senkrecht:", self.vertical_offset)
@@ -879,6 +925,7 @@ class SplashPanel(QWidget):
 
     def log(self, text: str) -> None:
         self.log_edit.appendPlainText(text)
+        self.message.emit(text)
 
     def _event(self, text: str) -> None:
         """Ereignis des laufenden Splash mit Zeit seit dem Anzeigen."""

@@ -1,4 +1,4 @@
-"""SplashScreenStudio als eigenständiges Programm: Bibliothek, Schritt „Video“, Einstellungen, Aussehen."""
+"""SplashScreenStudio als eigenständiges Programm: Bibliothek, erster Schritt, Einstellungen, Aussehen."""
 
 import time
 
@@ -53,27 +53,21 @@ def test_dark_palette_uses_the_accent():
     assert palette.color(QPalette.ColorRole.Window).lightness() < 50
 
 
-def test_empty_library_starts_with_the_video_step(qtbot, tmp_path):
+def test_studio_starts_with_the_source_step(qtbot, tmp_path):
     win = _window(qtbot, tmp_path / "leer")
     assert win.library == []
-    assert win.tabs.currentWidget() is win.video_panel
-    assert [win.tabs.tabText(i) for i in range(win.tabs.count())] == ["Video", "Fläche", "Text & Look", "Splash"]
+    assert win.tabs.currentWidget() is win.source_panel
+    assert [step.title for step in win.step_bar.steps] == ["Quelle", "Fläche", "Text", "Fertigstellen"]
+    assert win.tabs.count() == 4
 
 
-def test_video_step_converts_and_opens_the_result(qtbot, tmp_path, frames, dialogs):
+def test_png_folder_opens_directly(qtbot, tmp_path, frames, dialogs):
     win = _window(qtbot, tmp_path / "leer")
-    target = tmp_path / "program" / "assets" / "splashvid" / "clip.webp"
-    panel = win.video_panel
-    panel.set_source(frames)
-    panel.set_target(target)
-    panel.method_spin.setValue(0)
-    panel._start_conversion()
-    assert _wait(lambda: win.model.media_path == target)
+    win.open_media(frames)
+    assert _wait(lambda: win.model.media_path == frames)
     assert win.model.frame_count == 6
-    assert target.parent in win.library                          # Zielordner kommt in die Bibliothek
     assert win.tabs.currentWidget() is win.surface_panel          # weiter mit der Fläche
-    assert "Video fertig" in win.last_status or "clip.webp" in win.last_status
-    assert dialogs.calls == []                                    # im Studio keine Meldung zwischendurch
+    assert dialogs.calls == []
 
 
 def test_library_is_remembered(qtbot, tmp_path, frames):
@@ -100,7 +94,7 @@ def test_window_size_is_remembered(qtbot, tmp_path):
     win = _window(qtbot, tmp_path)
     win.close()
     settings = StudioSettings()
-    assert settings.blob("geometry") is not None and settings.blob("splitter") is not None
+    assert settings.blob("geometry") is not None and settings.blob("columns") is not None
     again = _window(qtbot, tmp_path, size=None)                   # stellt beides wieder her, ohne Fehler
     assert again.isVisible()
 

@@ -49,7 +49,7 @@ def suggested_settings(suggestions: Suggestions) -> tuple[TextSpec, Look]:
     spec = TextSpec(font=suggestions.font, area=suggestions.area)
     look_ = Look(
         technique=suggestions.technique, color=suggestions.color,
-        light_from=suggestions.light_from, occlusion=suggestions.occlusion,
+        light_from=suggestions.light_from, occlusion=suggestions.occlusion, **dict(suggestions.values),
     )
     return spec, look_
 

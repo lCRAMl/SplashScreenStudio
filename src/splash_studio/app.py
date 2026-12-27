@@ -5,7 +5,7 @@
     splash-studio [MEDIUM] --no-gui [--loop-count 1] [--close-when-done]
                   [--auto-close 3000] [--message] [--no-host]
 
-Ohne Medium zeigt das Studio die Videos und Bilder aus ``assets/``. Ergebnis ist
+Ohne Medium beginnt das Studio mit Schritt 1 (Quelle). Ergebnis ist
 ``<medium>.splash.json`` neben dem Medium – das Splash-Projekt, aus dem der Build
 den Text auf die Fläche rechnet. Bedienung: siehe ``gui/window.py``.
 
@@ -47,7 +47,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def apply_args(window, args: argparse.Namespace) -> None:  # noqa: ANN001 – MainWindow
-    """Kommandozeilen-Optionen als Startwerte im Tab „Splash“."""
+    """Kommandozeilen-Optionen als Startwerte in Schritt 4 („Fertigstellen“)."""
     panel = window.splash_panel
     if args.loop_count is not None:
         panel.loop_count.setValue(args.loop_count)

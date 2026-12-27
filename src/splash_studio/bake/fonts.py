@@ -45,6 +45,16 @@ FONTS: dict[str, FontFace] = {
         FontFace("montserrat", "Montserrat", "montserrat/Montserrat[wght].ttf", (100, 900), 500,
                  "moderne Grotesk – Druck und Folie auf modernen Flächen",
                  ("print", "foil", "emboss")),
+        FontFace("bebasneue", "Bebas Neue", "bebasneue/BebasNeue-Regular.ttf", None, 400,
+                 "schmale, kräftige Versalien – Plakat, Aufkleber, Chrom", ("chrome", "sticker", "molten")),
+        FontFace("orbitron", "Orbitron", "orbitron/Orbitron[wght].ttf", (400, 900), 600,
+                 "technisch, futuristisch – Glow und Hologramm", ("glow", "hologram")),
+        FontFace("pacifico", "Pacifico", "pacifico/Pacifico-Regular.ttf", None, 400,
+                 "runde Schreibschrift – Neonröhre, Aufkleber, Stickerei", ("neon", "sticker", "stitch")),
+        FontFace("caveat", "Caveat", "caveat/Caveat[wght].ttf", (400, 700), 600,
+                 "Handschrift – Tinte und Kreide", ("ink", "chalk")),
+        FontFace("allertastencil", "Allerta Stencil", "allertastencil/AllertaStencil-Regular.ttf", None, 400,
+                 "Schablonenschrift – Stempel und Sprühfarbe", ("stamp", "spray")),
     )
 }
 
@@ -81,6 +91,10 @@ def _load_font(font: str, size_px: float, weight: int | None) -> ImageFont.FreeT
 
 def suggest_font(technique: str) -> str:
     """Erste mitgelieferte Schrift, die zur Technik passt."""
+    from .techniques import CATALOG
+
+    if technique in CATALOG and technique not in ("print", "foil", "deboss"):
+        return CATALOG[technique].fonts[0]
     for face in FONTS.values():
         if technique in face.suits:
             return face.id

@@ -1,6 +1,6 @@
 # SplashScreenStudio
 
-Eigenständiges Programm, mit dem man Splash-Videos für [qt_splash](https://github.com/lCRAMl/SplashScreenPython) herstellt – von den PNG-Frames bis zum fertigen Video mit Splash-Projekt: aus einer PNG-Sequenz ein animiertes WebP machen, die Fläche im Video festlegen, auf der der Text stehen soll (z. B. das Namensschild eines Pokals), Schrift und Look einstellen, den echten Splash testen und beim Build eines Programms den Text in die Fläche rechnen.
+Eigenständiges Programm, mit dem man Splash-Videos für [qt_splash](https://github.com/lCRAMl/SplashScreenPython) herstellt – von den PNG-Frames bis zum fertigen Video mit Splash-Projekt: PNG-Ordner oder Video öffnen, die Fläche festlegen, auf der der Text stehen soll (z. B. das Namensschild eines Pokals), Schrift und Technik wählen, den echten Splash ansehen, alles in den Ordner des Programms exportieren und beim Build eines Programms den Text in die Fläche rechnen.
 
 `qt_splash` zeigt das Ergebnis zur Laufzeit an und braucht dafür nur PyQt6. Alles, was numpy, OpenCV, Pillow oder scipy braucht, liegt hier.
 
@@ -34,43 +34,54 @@ splash-studio --no-gui --message --auto-close 4000 --no-host   # nur der Splash,
 python -m splash_studio                                    # dasselbe wie splash-studio
 ```
 
-Das Studio merkt sich Ordner der Bibliothek, Converter-Optionen, zuletzt benutzte Ordner und die Fenstergröße in `%APPDATA%\SplashScreenStudio\SplashScreenStudio.ini`. Fertige Videos gehören ins jeweilige Programm, z. B. `APIImageGenerator\assets\splashvid\`; `assets/` im Repo ist nur eine Werkstatt (nicht in git) und beim ersten Start die Bibliothek.
+Das Studio merkt sich Ordner der Bibliothek, Video-Optionen, zuletzt benutzte Ordner und die Fenstergröße in `%APPDATA%\SplashScreenStudio\SplashScreenStudio.ini`. Fertige Videos gehören ins jeweilige Programm, z. B. `APIImageGenerator\assets\splashvid\`; `assets/` im Repo ist nur eine Werkstatt (nicht in git) und beim ersten Start die Bibliothek.
 
 ## 3. Das Studio
 
-Links die **Bibliothek**: Videos, Bilder und PNG-Ordner aus den Ordnern, die man mit „Ordner +“ hinzufügt (z. B. `assets\splashvid` jedes Programms); „Ordner –“ nimmt den Ordner des gewählten Mediums wieder heraus, die Dateien bleiben. Einzelne Dateien gehen per „Datei …“, „PNG-Ordner …“ oder Drag & Drop. In der Mitte der Frame mit Zeitleiste, rechts die Schritte als Reiter. Ist die Bibliothek leer, beginnt das Studio mit „Video“.
+Vier Schritte, oben in der Leiste. Ein Haken heißt erledigt, darunter steht jeweils, was noch fehlt. „Weiter“ und „Zurück“ oder Strg+1 … Strg+4 wechseln den Schritt.
 
-**„Video“:** PNG-Sequenz → animiertes WebP. Quellordner wählen (darunter steht, wie viele PNGs in welcher Größe), das Ziel schlägt das Studio vor (`<Ordnername>.webp` im zuletzt benutzten Zielordner), am besten gleich der `assets`-Ordner des Programms. Optionen: längste Seite (verkleinert beim Laden, mit vormultipliziertem Alpha, damit transparente Kanten keine Farbsäume bekommen), FPS, verlustfrei oder Quality, Method (0 schnell … 6 klein), Loop in der Datei. Fortschritt pro encodiertem Frame mit Restzeit und Abbrechen; die Ziel-Datei wird erst ersetzt, wenn alles fertig ist. Danach kommt der Zielordner in die Bibliothek, das Video öffnet sich, und es geht im Reiter „Fläche“ weiter.
+**PNGs muss man vorher nicht umwandeln.** Ein Ordner mit PNG-Frames geht direkt durch alle Schritte; das Video entsteht erst am Ende beim Export.
 
-**„Fläche“:** In einem gut sichtbaren Frame die vier Ecken anklicken (oben links, oben rechts, unten rechts, unten links), das Tracking läuft im Hintergrund. Gut sind kleine, kontrastreiche Punkte wie Schrauben oder Kartenecken. Die Zeitleiste zeigt sichere (grün) und unsichere oder ungültige Frames (rot); dort eine Ecke nachziehen, das wird ein Keyframe. Mausrad zoomt, rechte Maustaste verschiebt, Umschalt + Ziehen setzt den Anker des Laufzeit-Texts, Strg+S speichert `<medium>.splash.json`. Eine vorhandene `.track.json` liefert die Textposition.
+**Zahlen einstellen:** Feld (oder seinen Namen) anfassen und nach links oder rechts ziehen. Umschalt = fein, Strg = grob, Klick = Zahl tippen, Doppelklick auf den Namen = Standardwert.
 
-**Gebogene Fläche** (Gruppe „Form der Fläche“): Für ein Schild, das um einen runden Sockel läuft, die *Krümmung* einstellen – wie viel Grad des Zylinders das Schild umfasst (> 0 gewölbt zum Betrachter, < 0 hohl, 0 flach). Die vier Ecken bleiben, wo das Tracking sie findet; im Bild liegen dann gestrichelte Linien auf dem Zylinder, und die Krümmung stimmt, wenn sie den Ober- und Unterkanten des Schilds folgen. Die Brennweite schätzt das Studio aus den Vierecken (je deutlicher die Perspektive, desto genauer), sie lässt sich auch vorgeben. Messung, Schrift, Licht, Verdeckung und Link-Fläche folgen der Wölbung in jedem Frame.
+**1 Quelle:** PNG-Ordner, Video (WebP, GIF) oder Bild öffnen, auch per Drag & Drop. Darunter die *Bibliothek* mit allem aus den Ordnern, die man mit „Ordner +“ hinzufügt; „Ordner –“ nimmt den Ordner des gewählten Mediums wieder heraus, die Dateien bleiben. Liegt neben dem Medium ein Splash-Projekt, wird es geladen. Hat das Medium inzwischen eine andere Größe bei gleichem Format, wird es umgerechnet. Passt es gar nicht mehr (andere Frames, anderes Format), lassen sich Schrift und Look übernehmen; die Fläche setzt man neu, und das alte Projekt bleibt beim Speichern als `….splash.json.alt1` erhalten.
 
-**„Text & Look“:** Das Studio misst die Fläche (Licht, Schärfe, Rauschen, Glanz) und schlägt Technik, Farbe, Schrift, Lichtrichtung und eine freie Zone vor; hat das Projekt noch keinen Look, beginnt es mit diesen Vorschlägen. Die Frame-Ansicht zeigt den Text so, wie der Build ihn rechnet („Gerechneten Text zeigen“), für jeden Frame. Die Text-Zone ist ein Rechteck auf der Fläche, dessen Ecken sich im Bild ziehen lassen. Knöpfe springen zu den kritischen Frames (kleinste/größte Fläche, schnellste Bewegung, unschärfster, hellster, dunkelster); „Prüfen“ zeigt die kleinste Versalhöhe und die Verdeckung. *Drehen* dreht den Textblock auf der Fläche um die Mitte der Zone, *Kippen* legt ihn in die Tiefe (um die waagerechte Achse, > 0 Oberkante weiter weg) – wie liegende Schrift; beides wirkt nach dem Einpassen.
+**2 Fläche:** In einem gut sichtbaren Frame die vier Ecken anklicken (Reihenfolge egal, das Studio sortiert sie aufrecht), das Tracking läuft im Hintergrund. Gut sind kleine, kontrastreiche Punkte wie Schrauben oder Kartenecken. Die Zeitleiste zeigt sichere (grün) und unsichere oder ungültige Frames (rot); dort eine Ecke oder die ganze Fläche ziehen, der Frame wird von selbst zum Keyframe („Keyframe hier setzen“ oder K hält die Lage unverändert fest). Mausrad auf der Zeitleiste wechselt den Frame. „Oben weiterdrehen“ macht die nächste Seite zur Oberkante. Mausrad im Bild zoomt, rechte Maustaste verschiebt, Umschalt + Ziehen setzt den Anker des Texts beim Start ohne Build, Strg+S (oder der Knopf oben rechts) speichert `<medium>.splash.json`. Eine vorhandene `.track.json` liefert die Textposition.
 
-**„Splash“:** alle Werte der `SplashConfig` (Laufzeit-Text, Ablauf und Durchläufe, Schließen, Fenster und Animation) und zwei Wege, den echten Splash zu zeigen:
+**Gebogene Fläche** (Gruppe „Form der Fläche“): Für ein Schild, das um einen runden Sockel läuft, die *Krümmung* einstellen: Nach den ersten vier Ecken schlägt das Studio sie aus dem Bild vor (auch per Knopf „Krümmung vorschlagen“), den Bogen von Ober- und Unterkante zieht man an den türkisen Rauten in deren Mitte nach (die übrigen Frames wandern mit), die Gradzahl bestimmt, wie stark die Schrift zu den Rändern schmaler wird – wie viel Grad des Zylinders das Schild umfasst (> 0 gewölbt zum Betrachter, < 0 hohl, 0 flach). Die vier Ecken bleiben, wo das Tracking sie findet; im Bild liegen dann gestrichelte Linien auf dem Zylinder, und die Krümmung stimmt, wenn sie den Ober- und Unterkanten des Schilds folgen. Die Brennweite schätzt das Studio aus den Vierecken (je deutlicher die Perspektive, desto genauer), sie lässt sich auch vorgeben. Messung, Schrift, Licht, Verdeckung und Link-Fläche folgen der Wölbung in jedem Frame.
 
-- **Splash zeigen (F5):** wie beim Start aus dem Quellcode. Der Text wird zur Laufzeit gezeichnet und folgt dem Anker auf der Fläche, mit dem aktuellen, auch ungespeicherten Stand.
-- **Testlauf wie AUTOBUILD (F6):** rechnet das Overlay mit dem eingestellten Text über denselben Weg wie der Build (`splash_studio.bake`) und zeigt den Splash damit. Die Dateien landen in einem Arbeitsordner unter `%TEMP%\qt_splash_studio`, nie neben dem Video; ein zweiter Testlauf mit gleichem Stand kommt aus dem Cache.
+**3 Text:** Das Studio misst die Fläche (Licht, Schärfe, Rauschen, Glanz) und schlägt Technik, Farbe, Schrift, Lichtrichtung und eine freie Zone vor; hat das Projekt noch keinen Look, beginnt es mit diesen Vorschlägen. Die *Galerie* zeigt alle Techniken als kleines Bild auf der eigenen Fläche, „Passend“ die Vorschläge (★ = am besten); jede lässt sich wählen. Zu sehen sind nur die Regler, die bei der gewählten Technik etwas bewirken. „An die Fläche anpassen“ stimmt Farben und Werte neu ab. *Bewegung* lässt den Text flackern, pulsieren, aufblitzen oder sich schreiben.
 
-Der Text (Name, Version, Zusatzzeile, Link-Text) ist in „Text & Look“ und „Splash“ derselbe und nur ein Beispiel; beim Build kommen Name, Version, Build-Zeit und Commit aus der Build-Info. Eine leere Zusatzzeile steht für die Build-Zeit, „Aus Git“ holt Link-Text und URL vom aktuellen Commit. Die Medien-Infos zeigen Auflösung, Frames, Dauer pro Durchlauf, RAM-Bedarf und wohin der Laufzeit-Text gehört. „Config-Code kopieren“ legt `SplashConfig(…)` mit den geänderten Werten in die Zwischenablage. Meldungen von `qt_splash` (z. B. „Overlay ignoriert“) erscheinen im Log des Tabs.
+Im Bild ziehen: Rahmen = Zone verschieben, Ecken = Zone größer oder kleiner, runder Griff = drehen (Umschalt: 15°-Schritte), weißes Dreieck = Schriftgröße, Sonne = Lichtrichtung (weiter innen = steiler). *Kippen* legt den Textblock in die Tiefe, wie liegende Schrift. „Prüfen“ zeigt die kleinste Versalhöhe und die Verdeckung, „Messung und kritische Frames“ springt zu den schwierigsten Stellen.
+
+**4 Fertigstellen:**
+
+- **Splash ansehen:** *mit gerechnetem Text* (F6) wie im gebauten Programm, über denselben Weg wie der Build; die Dateien landen in `%TEMP%\qt_splash_studio`, ein zweiter Lauf mit gleichem Stand kommt aus dem Cache. *Ohne gerechneten Text* (F5) wie beim Start aus dem Quellcode. Beides mit dem aktuellen, auch ungespeicherten Stand.
+- **Video** (nur bei PNG-Ordnern): längste Seite, Bilder pro Sekunde, verlustfrei oder Qualität, Kompression, Wiederholungen.
+- **Projekt speichern:** Fläche, Text, Technik und Splash-Einstellungen in `<medium>.splash.json` neben dem Medium, zum Weiterarbeiten.
+- **Alles für den AUTOBUILD exportieren:** schreibt `<name>.webp` und `<name>.splash.json` in einen Ordner nach Wahl, z. B. `assets\splashvid` eines Programms; mehr braucht der Build nicht. Auf Wunsch kommt das gerechnete Overlay mit dem Beispieltext dazu. Vorhandene Dateien überschreibt das Studio nur nach Rückfrage, andere Programme ändert es nicht. Wird das Video kleiner oder fasst WebP gleiche Frames zusammen, passt der Export das Projekt an.
+- **Nur Video konvertieren:** geht auch ohne Fläche und Text.
+- Aufklappbar: Ablauf und Schließen, Fenster und Animation, Text ohne Build, Medien-Infos, Config-Code und Log. „Config-Code kopieren“ legt `SplashConfig(…)` mit den geänderten Werten in die Zwischenablage; ins Programm überträgt man ihn selbst.
+
+Der Text (Name, Version, Zusatzzeile, Link-Text) ist nur ein Beispiel; beim Build kommen Name, Version, Build-Zeit und Commit aus der Build-Info. Eine leere Zusatzzeile steht für die Build-Zeit, „Aus Git“ holt Link-Text und URL vom aktuellen Commit.
 
 ## 4. Text auf die Fläche rechnen
 
-Der Text wird **in** die Fläche gerechnet, als Gravur, Druck, Prägung oder Heißfolie, mit dem Licht, der Unschärfe und dem Rauschen jedes einzelnen Frames.
+Der Text wird **in** die Fläche gerechnet, mit dem Licht, der Unschärfe und dem Rauschen jedes einzelnen Frames.
 
-| Technik | passt auf | Wirkung |
-|---|---|---|
-| `engrave` / `engrave_filled` | Metall, Stein | Rille mit Licht- und Schattenkante; gefüllt mit Lack |
-| `print` | Karton, Papier | Druckfarbe, Struktur und Licht der Fläche bleiben |
-| `deboss` / `emboss` | Karton, Leder | Prägung vertieft bzw. erhaben, ohne Farbe |
-| `foil` | Karton, dunkle Flächen | Heißfolie, glänzt mit dem Licht des Frames |
+| Gruppe | Techniken |
+|---|---|
+| Einfach & Grafik | Nur Schrift (`plain`), Kontur (`outline`), Schlagschatten (`shadow`), Farbverlauf (`gradient`), Farbbalken (`banner`), Milchglas (`glass`) |
+| Licht & Leuchten | Neonröhre (`neon`), Neon-Glow (`glow`), LED-Anzeige (`led`), Hologramm (`hologram`), Glühendes Metall (`molten`), Hinterleuchtet (`backlit`) |
+| Material & Handwerk | Gravur, blank (`engrave`), Gravur, gefüllt (`engrave_filled`), Laser / Ätzung (`laser`), Chrom (`chrome`), Goldbuchstaben (`gold`), Emaille (`enamel`), Druck (`print`), Siebdruck (`screenprint`), Aufkleber (`sticker`), Stempel (`stamp`), Tinte / Handschrift (`ink`), Kreide (`chalk`), Sprühfarbe (`spray`), Prägung, vertieft (`deboss`), Prägung, erhaben (`emboss`), Heißfolie (`foil`), Holzbrand (`burn`), In Stein gemeißelt (`stone`), Stickerei (`stitch`) |
 
-**Gebogen:** Die vier Ecken eines Zylinderstücks liegen in einer Ebene (der Sehne). Aus deren Homographie und der Brennweite ergibt sich pro Frame die Lage im Raum; davor wölbt sich das Schild. Gerechnet wird auf der *abgewickelten* Fläche: Schrift auf ihr folgt dem Bogen, wird zu den Rändern schmaler und ist perspektivisch richtig. Die Brennweite folgt aus der Bedingung, dass die Seiten eines Rechtecks im Raum senkrecht aufeinander stehen; das Seitenverhältnis der Sehne wird damit perspektivisch richtig bestimmt.
+Welche passt, hängt vom gemessenen Material ab (Metall, Karton, dunkle Fläche …); die Reihenfolge steht in `bake/techniques.py` (`RANKING`). Bewegungen (`animation`): `flicker`, `pulse`, `sweep`, `write`, mit `speed` Durchgängen pro Video. Eine neue Technik ist ein Eintrag im `CATALOG` mit einer Mal-Funktion.
+
+**Gebogen:** Die vier Ecken eines Zylinderstücks liegen in einer Ebene (der Sehne). Aus deren Homographie und der Brennweite ergibt sich pro Frame die Lage im Raum; davor wölbt sich das Schild. Gerechnet wird auf der *abgewickelten* Fläche: Schrift auf ihr folgt dem Bogen, wird zu den Rändern schmaler und ist perspektivisch richtig. Wie stark sich Ober- und Unterkante biegen, steckt in der Perspektive nur schwach (halbe Pixel können es umkehren); der Bogen wird deshalb im Bild gemessen oder gezogen und als `bow` (Frame, Anteil der Sehnenlänge) im Abschnitt `shape` gespeichert. Ohne `bow` folgt er aus der Perspektive. Ob ein Schild gewölbt oder hohl ist, erkennt der Vorschlag nicht, er nimmt gewölbt an. Die Brennweite folgt aus der Bedingung, dass die Seiten eines Rechtecks im Raum senkrecht aufeinander stehen; das Seitenverhältnis der Sehne wird damit perspektivisch richtig bestimmt.
 
 **Gemessen pro Video:** die *saubere Fläche* (Median aller entzerrten bzw. abgewickelten Frames), daraus Licht pro Frame; Schärfe pro Frame über das Verhältnis feiner zu mittlerer Details (unabhängig von wandernden Spiegelungen) und daraus mit der Bewegung aus dem Track die Verwischung; Rauschen; Verdeckung durch Finger & Co. über den Farbton (auf glänzendem Metall standardmäßig aus, weil gespiegelte Haut wie ein Finger aussieht).
 
-**Schriften:** mitgeliefert unter der SIL Open Font License (Lizenz je Ordner in `src/splash_studio/bake/fonts/`): Cinzel, Marcellus, EB Garamond, Montserrat. Eine eigene Schrift geht als Pfad zu einer `.ttf`.
+**Schriften:** mitgeliefert unter der SIL Open Font License (Lizenz je Ordner in `src/splash_studio/bake/fonts/`): Cinzel, Marcellus, EB Garamond, Montserrat, Caveat, Pacifico, Orbitron, Bebas Neue, Allerta Stencil. Eine eigene Schrift geht als Pfad zu einer `.ttf`; der Build liest sie von dort.
 
 ## 5. Overlay im Build eines Programms
 
@@ -92,7 +103,7 @@ splash-bake assets\splashvid\splash.splash.json --out build\assets\splashvid `
 - **Abhängigkeit:** Das Programm braucht SplashScreenStudio nur zum Bauen (`requirements-dev.txt`), die EXE nicht.
 - **Gleicher Text:** Der Splash benutzt das Overlay nur, wenn Name, Version, Zusatzzeilen, Link-Text und Versions-Format genau zu dem passen, was er zeigen soll; deshalb sollten Programm und Build den Text aus derselben Funktion nehmen.
 - **Cache:** Gleiches Video, gleiche Fläche, gleiche Einstellungen und gleicher Text werden nicht neu gerechnet, weder im Zielordner noch in `cache_dir` / `--cache`.
-- **Voraussetzung:** Das Projekt braucht Text- und Look-Einstellungen (Tab „Text & Look“ oder `splash-bake-preview … --save`); sonst bricht `bake_overlay` mit `BakeError` ab.
+- **Voraussetzung:** Das Projekt braucht Text- und Look-Einstellungen (Schritt „Text“ oder `splash-bake-preview … --save`); sonst bricht `bake_overlay` mit `BakeError` ab.
 - Beim Pokal-Video (145 Frames, 960×1280) dauert das Rechnen etwa 15–18 s; das Overlay hat 318×118 px und 3–4 MB.
 
 ## 6. Kommandozeile
@@ -119,4 +130,5 @@ pytest
 | `splash_studio.bake` | Analyse, Rendern, Schriften, Overlay |
 | `splash_studio.tracking` | Frames laden, Fläche verfolgen und glätten |
 | `splash_studio.convert` | PNG-Sequenz → WebP |
+| `splash_studio.export` | Video und Projekt für ein Programm schreiben |
 | `splash_studio.make_project` | Projekt ohne GUI |

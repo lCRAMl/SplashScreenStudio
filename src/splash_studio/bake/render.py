@@ -21,16 +21,9 @@ from PyQt6.QtGui import QColor
 from .analysis import LUMA, SurfaceAnalysis, motion_kernel
 from .frames import FrameCrop
 from .surface import SurfaceWarp
+from .techniques import ANIMATIONS, CATALOG, TECHNIQUES, Paint, strength, textures
 from .text import TextContent, TextLayout, TextSpec, canvas_size, layout_text
 
-TECHNIQUES: dict[str, str] = {
-    "engrave": "Gravur, blank",
-    "engrave_filled": "Gravur, gefüllt",
-    "print": "Druck",
-    "deboss": "Prägung, vertieft",
-    "emboss": "Prägung, erhaben",
-    "foil": "Heißfolie",
-}
 CANVAS_OVERSAMPLE = 3          # Leinwand = 3 × größte Flächenhöhe im Video
 CANVAS_LIMITS = (256, 2048)
 
@@ -51,6 +44,10 @@ class Look:
     motion_blur: float = 1.0       # × gemessene Verwischung
     grain: float = 1.0             # × gemessenes Rauschen
     occlusion: bool = True         # hinter Fingern & Co. verschwinden
+    color2: str = "#ffffff"        # Rand, Verlauf, Balken oder Lichtfarbe – je nach Technik
+    size: float = 0.1              # Größe des Effekts (Schein, Schatten, Rand) × Schriftgröße des Namens
+    animation: str = "none"        # Bewegung über das Video, siehe techniques.ANIMATIONS
+    speed: int = 1                 # so oft läuft sie pro Durchlauf des Videos (ganzzahlig: Schleife ohne Sprung)
     seed: int = 1                  # Körnung ist zufällig, aber bei jedem Build gleich
 
     def __post_init__(self) -> None:
@@ -58,7 +55,13 @@ class Look:
             raise ValueError(f"technique muss eines von {list(TECHNIQUES)} sein, nicht {self.technique!r}")
         if not QColor(self.color).isValid():
             raise ValueError(f"color ist keine gültige Farbe: {self.color!r}")
-        for name in ("depth", "bevel", "opacity", "gloss", "focus", "motion_blur", "grain"):
+        if not QColor(self.color2).isValid():
+            raise ValueError(f"color2 ist keine gültige Farbe: {self.color2!r}")
+        if self.animation not in ANIMATIONS:
+            raise ValueError(f"animation muss eines von {list(ANIMATIONS)} sein, nicht {self.animation!r}")
+        if self.speed < 1:
+            raise ValueError("speed muss mindestens 1 sein")
+        for name in ("size", "depth", "bevel", "opacity", "gloss", "focus", "motion_blur", "grain"):
             if getattr(self, name) < 0:
                 raise ValueError(f"{name} darf nicht negativ sein")
         if self.opacity > 1:
@@ -76,8 +79,8 @@ class Look:
         known = {f.name for f in fields(cls)}
         return cls(**{k: v for k, v in data.items() if k in known})
 
-    def rgb(self) -> np.ndarray:
-        c = QColor(self.color)
+    def rgb(self, color: str | None = None) -> np.ndarray:
+        c = QColor(color or self.color)
         return np.float32([c.redF(), c.greenF(), c.blueF()])
 
 
@@ -103,9 +106,10 @@ def _light_vector(light_from: float, height: float) -> np.ndarray:
 class SurfaceRenderer:
     """Rechnet Text auf die Fläche, Frame für Frame. Ein Renderer pro Text und Look."""
 
-    def __init__(self, analysis: SurfaceAnalysis, content: TextContent, spec: TextSpec, look: Look) -> None:
+    def __init__(self, analysis: SurfaceAnalysis, content: TextContent, spec: TextSpec, look: Look,
+                 *, oversample: float = CANVAS_OVERSAMPLE) -> None:
         self.analysis, self.content, self.spec, self.look = analysis, content, spec, look
-        height = int(np.clip(CANVAS_OVERSAMPLE * analysis.surface_px.max(), *CANVAS_LIMITS))
+        height = int(np.clip(oversample * analysis.surface_px.max(), *CANVAS_LIMITS))
         self.size = canvas_size(analysis.aspect, height)
         self.layout: TextLayout = layout_text(content, spec, self.size)
         self._prepare()
@@ -115,7 +119,7 @@ class SurfaceRenderer:
     def _prepare(self) -> None:
         look, mask = self.look, self.layout.mask
         bevel = max(1.0, look.bevel * max(self.layout.title_px, 1.0))
-        sign = 1.0 if look.technique == "emboss" else -1.0          # erhaben oder vertieft
+        sign = 1.0 if CATALOG[look.technique].raised else -1.0          # erhaben oder vertieft
         height = sign * cv2.GaussianBlur(mask, (0, 0), bevel)
         gx = cv2.Sobel(height, cv2.CV_32F, 1, 0, ksize=3)
         gy = cv2.Sobel(height, cv2.CV_32F, 0, 1, ksize=3)
@@ -128,7 +132,9 @@ class SurfaceRenderer:
         median = np.median(self.analysis.clean.reshape(-1, 3), axis=0)
         self.tint = (0.5 + 0.5 * median / max(float(median.max()), 1e-3)).astype(np.float32)
         self.light = _light_vector(look.light_from, look.light_height)
-        self.color = look.rgb()
+        self.color, self.color2 = look.rgb(), look.rgb(look.color2)
+        self.textures = textures(look.technique, self.layout, look.size * max(self.layout.title_px, 1.0),
+                                 look.seed, look.animation)
 
     # -- pro Frame --------------------------------------------------------------------
 
@@ -155,9 +161,19 @@ class SurfaceRenderer:
 
         gain = surface.to_crop(a.light[i], border=1.0)
         base = crop.rgba[..., :3].astype(np.float32) / 255
-        out = self._compose(base, warp, shade, gain)
-
-        effect = out - base
+        phase = (i * look.speed / max(a.frame_count, 1)) % 1.0
+        paint = CATALOG[look.technique].paint
+        if paint is None:
+            out = self._compose(base, warp, shade, gain)
+        else:
+            out = paint(Paint(
+                base=base, warp=warp, textures=self.textures, mask=warp(self.cover)[..., None] * look.opacity,
+                shade=shade, slope=warp(self.gy), gain=np.clip(gain, 0.2, 3.0)[..., None], light=self.light,
+                color=self.color, color2=self.color2, depth=look.depth, gloss=look.gloss,
+                size=max(look.size * self.layout.title_px / scale, 0.3), opacity=look.opacity, phase=phase,
+            ))
+            out = np.clip(out, 0, 1).astype(np.float32)
+        effect = ((self._animate(out, warp, phase) - base) * self._visible(warp, phase)).astype(np.float32)
         effect = _blur(effect, math.hypot(float(a.blur_sigma[i]), look.focus))
         kernel = motion_kernel(a.motion[i], a.shutter * look.motion_blur)
         if kernel is not None:
@@ -176,6 +192,23 @@ class SurfaceRenderer:
         rgba = crop.rgba.copy()
         rgba[..., :3] = (np.clip(base + effect, 0, 1) * 255 + 0.5).astype(np.uint8)
         return RenderedFrame(i, crop.origin, rgba, self._link_quad(surface), occluded)
+
+    def _animate(self, out: np.ndarray, warp, phase: float) -> np.ndarray:
+        """Bewegung über das Video – ohne Animation unverändert."""
+        look = self.look
+        if look.animation == "sweep":
+            position = -0.3 + 1.6 * phase
+            band = np.exp(-(((warp(self.textures["across"]) - position) / 0.09) ** 2))
+            return 1 - (1 - out) * (1 - 0.75 * (band * warp(self.cover))[..., None])
+        return out
+
+    def _visible(self, warp, phase: float) -> np.ndarray | float:
+        """Wie viel von der Schrift gerade zu sehen ist (0..1)."""
+        look = self.look
+        if look.animation == "write":
+            done = phase / 0.45                 # danach bleibt der Text stehen
+            return np.clip((done * 1.04 - warp(self.textures["order"])) / 0.03, 0, 1)[..., None] if done < 1 else 1.0
+        return strength(look.animation, phase, look.seed)
 
     def _compose(self, base: np.ndarray, warp, shade: np.ndarray, gain: np.ndarray) -> np.ndarray:
         look, t = self.look, self.look.technique

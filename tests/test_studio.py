@@ -11,6 +11,7 @@ from PyQt6.QtCore import QPointF, Qt  # noqa: E402
 from PyQt6.QtWidgets import QApplication  # noqa: E402
 
 from qt_splash import TrackData, load_project, project_path, save_project, save_track, sidecar_path  # noqa: E402
+from splash_studio.bake.surface import SurfaceShape  # noqa: E402
 from splash_studio.gui.media import find_media  # noqa: E402
 from splash_studio.gui.window import MainWindow  # noqa: E402
 from test_tracking import synthetic_plate_video  # noqa: E402
@@ -81,13 +82,26 @@ def test_four_clicks_set_a_surface_and_track_it(qtbot, window, video):
     assert window.model.low_confidence_frames() == []
 
 
-def test_crossed_corners_are_refused(qtbot, window, video):
+@pytest.mark.parametrize("order", [(0, 2, 1, 3), (3, 2, 1, 0), (2, 3, 0, 1)])
+def test_corners_can_be_clicked_in_any_order(qtbot, window, video, order):
+    path, truth = video
+    _open(window, path)
+    _set_corners(qtbot, window, truth[0][list(order)])
+    assert np.abs(window.model.keyframes[0] - truth[0]).max() < 2.0     # nie gespiegelt
+    assert window.wait_for_curvature()
+    window.model.set_frame(12)
+    window.start_new_quad()
+    _set_corners(qtbot, window, truth[12][[1, 0, 3, 2]])
+    assert np.abs(window.model.keyframes[12] - truth[12]).max() < 2.0
+
+
+def test_corner_between_the_others_is_refused(qtbot, window, video):
     path, truth = video
     _open(window, path)
     messages = []
     window.view.message.connect(messages.append)
     q = truth[0]
-    _set_corners(qtbot, window, [q[0], q[2], q[1], q[3]])
+    _set_corners(qtbot, window, [q[0], q[1], q[2], q[[0, 1, 2]].mean(axis=0)])
     assert window.model.keyframes == {}
     assert "kein gültiges Viereck" in messages[-1]
 
@@ -263,3 +277,56 @@ def test_timeline_and_keyboard_navigation(qtbot, window, video):
     assert window.model.current == 15
     window._jump_keyframe(-1)
     assert window.model.current == 2
+
+
+def test_dragging_inside_moves_the_whole_surface(qtbot, window, video):
+    path, truth = video
+    _open(window, path)
+    window.model.set_keyframe(0, truth[0])
+    assert window.wait_for_tracking()
+    window.model.set_frame(15)
+    before = window.model.quad(15).copy()
+    start = window.view.to_view(before[0] * 0.65 + before[2] * 0.35).toPoint()
+    qtbot.mouseClick(window.view, Qt.MouseButton.LeftButton, pos=start)
+    assert 15 not in window.model.keyframes                 # nur geklickt
+    end = start + QPointF(20, 10).toPoint()
+    qtbot.mousePress(window.view, Qt.MouseButton.LeftButton, pos=start)
+    qtbot.mouseMove(window.view, pos=end)
+    qtbot.mouseRelease(window.view, Qt.MouseButton.LeftButton, pos=end)
+    shift = np.array([20, 10]) / window.view.scale()
+    assert np.allclose(window.model.keyframes[15] - before, shift)
+    assert window.tracking_running()
+
+
+def test_pin_keyframe_and_timeline_wheel(qtbot, window, video):
+    from PyQt6.QtCore import QPoint
+    from PyQt6.QtGui import QWheelEvent
+
+    path, truth = video
+    _open(window, path)
+    window.model.set_keyframe(0, truth[0])
+    assert window.wait_for_tracking()
+    for delta, frame in ((-120, 1), (-120, 2), (120, 1)):
+        window.timeline.wheelEvent(QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(), QPoint(0, delta),
+                                               Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                                               Qt.ScrollPhase.NoScrollPhase, False))
+        assert window.model.current == frame
+    quad = window.model.quad(1).copy()
+    window.pin_keyframe()
+    assert np.allclose(window.model.keyframes[1], quad)
+
+
+def test_turning_and_repairing_the_surface(qtbot, window, video):
+    path, truth = video
+    _open(window, path)
+    model = window.model
+    model.set_keyframe(0, truth[0][::-1])                   # altes Projekt: gespiegelt
+    assert window.wait_for_tracking() and model.mirrored()
+    model.set_shape(SurfaceShape(-60))
+    bow = model.uv_to_image(0, np.array([0.5, 0.0]))
+    window.turn_surface()
+    assert window.wait_for_tracking() and not model.mirrored()
+    assert np.allclose(model.keyframes[0], truth[0]) and model.shape.curvature == 60
+    assert np.abs(model.uv_to_image(0, np.array([0.5, 1.0])) - bow).max() < 0.5   # Wölbung im Bild gleich
+    window.turn_surface()
+    assert np.allclose(model.keyframes[0], np.roll(truth[0], -1, axis=0))

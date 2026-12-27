@@ -271,7 +271,7 @@ def test_settings_roundtrip_in_project(plate, tmp_path):
 
 def test_look_validation():
     with pytest.raises(ValueError, match="technique"):
-        Look(technique="laser")
+        Look(technique="gibtsnicht")
     with pytest.raises(ValueError, match="Farbe"):
         Look(color="keine-farbe")
     assert Look.from_dict(Look(depth=0.5).to_dict()) == Look(depth=0.5)

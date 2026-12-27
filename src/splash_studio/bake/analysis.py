@@ -204,7 +204,8 @@ class SurfaceAnalysis:
     def warp(self, crop: FrameCrop) -> SurfaceWarp:
         """Abbildung Leinwand ↔ Ausschnitt für diesen Frame (bezogen auf die Analyse-Leinwand)."""
         return SurfaceWarp(crop.quad, crop.origin, crop.crop_size, self.size, self.shape,
-                           focal=self.focal, frame_size=self.frame_size or crop.frame_size)
+                           focal=self.focal, frame_size=self.frame_size or crop.frame_size,
+                           bow=self.shape.bow_at(crop.index))
 
 
 def analyse(
@@ -227,7 +228,8 @@ def analyse(
     aspect = shape.unrolled_aspect(chord)
     size = canvas_size(aspect, height)
     w, h = size
-    warps = [SurfaceWarp(c.quad, c.origin, c.crop_size, size, shape, focal=focal, frame_size=frame_size)
+    warps = [SurfaceWarp(c.quad, c.origin, c.crop_size, size, shape, focal=focal, frame_size=frame_size,
+                         bow=shape.bow_at(c.index))
              for c in crops]
 
     def report(stage: str, i: int) -> None:
@@ -313,6 +315,8 @@ class Suggestions:
     font: str
     material: str                                   # Beschreibung für die Oberfläche
     occlusion: bool = True                          # Verdeckung erkennen (auf Metall unzuverlässig)
+    ranking: tuple[str, ...] = ()                   # passende Techniken, beste zuerst
+    values: tuple[tuple[str, object], ...] = ()     # weitere Startwerte für Look
     notes: tuple[str, ...] = ()
 
 
@@ -359,30 +363,24 @@ def free_area(analysis: SurfaceAnalysis, margin: float = 0.06) -> tuple[float, f
 
 
 def suggest(analysis: SurfaceAnalysis) -> Suggestions:
+    from .techniques import MATERIALS, RANKING, adapted, material_of
+
     clean = analysis.clean.reshape(-1, 3)
     lum = clean @ LUMA
     median = np.median(clean, axis=0)
-    hue, sat, val = colorsys.rgb_to_hsv(*median)
+    hue, sat, _ = colorsys.rgb_to_hsv(*median)
     dark = clean[lum <= np.percentile(lum, 10)].mean(axis=0)
     warm = 0.05 <= hue <= 0.17 and sat >= 0.3          # Gelb/Orange: Messing, Gold, Goldkarton
     glossy = analysis.gloss >= GLOSSY
     notes: list[str] = []
 
-    if glossy and warm:
-        material, technique = "glänzendes Metall, warm (Messing/Gold)", "engrave_filled"
-        color = _hex(dark * 0.25)
-    elif glossy:
-        material, technique = "glänzendes Metall (Silber/Chrom/Glas)", "engrave"
-        color = _hex(dark * 0.3)
-    elif val >= 0.4:
-        material = "matte helle Fläche (Karton, Papier)" + (", goldfarben" if warm else "")
-        technique, color = "print", _hex(dark * 0.3)
-        notes.append("Alternative: Heißfolie (foil) für einen edleren Look")
-    else:
-        material, technique = "dunkle matte Fläche", "foil"
-        color = "#d4af37"
-    if technique == "foil" and warm:
-        color = "#c8ccd2"  # Gold auf Gold geht unter – Silber
+    kind = material_of(analysis, glossy)
+    material, ranking = MATERIALS[kind], RANKING[kind]
+    if kind == "light" and warm:
+        material += ", goldfarben"
+    technique = ranking[0]
+    values = adapted(technique, analysis)
+    color = str(values.pop("color", _hex(dark * 0.3)))
     occlusion = not glossy
     if glossy:
         notes.append("Verdeckung aus: auf glänzendem Metall sehen Spiegelungen (z. B. Haut) wie Finger aus")
@@ -398,6 +396,6 @@ def suggest(analysis: SurfaceAnalysis) -> Suggestions:
         notes.append("wenig freier Platz auf der Fläche – Zone bitte von Hand prüfen")
         area = area if area is not None else (0.08, 0.12, 0.92, 0.88)
     return Suggestions(
-        technique=technique, color=color, light_from=round(light_from, 1), area=tuple(round(float(v), 3) for v in area),
+        technique=technique, color=color, ranking=ranking, values=tuple(values.items()), light_from=round(light_from, 1), area=tuple(round(float(v), 3) for v in area),
         font=suggest_font(technique), material=material, occlusion=occlusion, notes=tuple(notes),
     )

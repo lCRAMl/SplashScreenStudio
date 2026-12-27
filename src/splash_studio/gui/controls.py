@@ -15,39 +15,27 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QAbstractScrollArea, QFormLayout, QWidget
+from PyQt6.QtGui import QColor, QPainter
+from PyQt6.QtWidgets import QAbstractScrollArea, QFormLayout, QVBoxLayout, QWidget
 from qt_controls_pyrs import (
     COMPACT_SPACING,
     COMPACT_SPACING_X,
     CompactButton,
     CompactCheckBox,
-    CompactDoubleSpinBox,
     CompactDropdown,
     CompactGroupBox,
     CompactLineEdit,
-    CompactSpinBox,
     GlowButton,
     HaloMessageBox,
     HaloScrollBar,
-    HaloSlider,
-    HaloTabWidget,
     StatusBar,
     compact_combo,
 )
 
 from .theme import ACCENT
+from .valuefield import DragLabel, FloatField, IntField
 
 HEIGHT = 28          # Höhe aller Leisten, wie in PicPromptEditor
-
-
-class Tabs(HaloTabWidget):
-    """Die Schritte rechts: Video, Fläche, Text & Look, Splash."""
-
-    HEIGHT = 34
-    PAD = 12
-    SLIDE_MS = 300
-    BLUR = 6
-    ACCENT = ACCENT
 
 
 class Button(CompactButton):
@@ -55,10 +43,31 @@ class Button(CompactButton):
     UPPERCASE = False   # Beschriftung so, wie sie geschrieben ist
 
 
+class ToggleButton(Button):
+    """Einrastender Knopf, dem man ansieht, dass er an ist."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__(text)
+        self.setCheckable(True)
+
+    def paintEvent(self, event) -> None:  # noqa: ANN001, N802
+        super().paintEvent(event)
+        if self.isChecked():
+            painter, color = QPainter(self), QColor(ACCENT)
+            rect = self.rect().adjusted(self.ROOM, self.ROOM, -self.ROOM, -self.ROOM)
+            painter.fillRect(rect.adjusted(0, rect.height() - 3, 0, 0), color)
+            color.setAlpha(60)
+            painter.fillRect(rect, color)
+
+
 class BusyButton(GlowButton):
-    """Knopf für lange Aufgaben (Konvertieren, Testlauf): leuchtet, solange sie läuft."""
+    """Knopf für die wichtigen, langen Aufgaben (Export, Testlauf): leuchtet, solange sie läuft."""
 
     RADIUS = 0
+
+    def __init__(self, text: str) -> None:
+        super().__init__(text)
+        self.setMinimumHeight(HEIGHT + 6)
 
 
 class Dropdown(CompactDropdown):
@@ -73,14 +82,14 @@ class LineEdit(CompactLineEdit):
     RADIUS = 0
 
 
-class SpinBox(CompactSpinBox):
+class SpinBox(IntField):
+    """Ganze Zahl zum Ziehen, siehe valuefield.py."""
+
     HEIGHT = HEIGHT
-    RADIUS = 0
 
 
-class DoubleSpinBox(CompactDoubleSpinBox):
+class DoubleSpinBox(FloatField):
     HEIGHT = HEIGHT
-    RADIUS = 0
 
 
 class CheckBox(CompactCheckBox):
@@ -92,8 +101,39 @@ class GroupBox(CompactGroupBox):
     pass
 
 
-class Slider(HaloSlider):
-    """Schieberegler; die Farbe kommt aus QPalette.Highlight."""
+class Section(QWidget):
+    """Aufklappbarer Bereich für alles, was man selten braucht."""
+
+    def __init__(self, title: str, expanded: bool = False) -> None:
+        super().__init__()
+        self._title = title
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        self.header = Button("")
+        self.header.setCheckable(True)
+        self.header.toggled.connect(self._toggle)
+        self.body = QWidget()
+        layout.addWidget(self.header)
+        layout.addWidget(self.body)
+        self.header.setChecked(expanded)
+        self._toggle(expanded)
+
+    def _toggle(self, on: bool) -> None:
+        self.header.setText(f"{'▾' if on else '▸'}  {self._title}")
+        self.body.setVisible(on)
+
+    def set_expanded(self, on: bool) -> None:
+        self.header.setChecked(on)
+
+
+class _Form(QFormLayout):
+    """Formular; der Name neben einem Zahlenfeld lässt sich ziehen und doppelklicken."""
+
+    def addRow(self, *args) -> None:  # noqa: ANN002, N802
+        if len(args) == 2 and isinstance(args[0], str) and args[0] and isinstance(args[1], (IntField, FloatField)):
+            args = (DragLabel(*args), args[1])
+        super().addRow(*args)
 
 
 class Status(StatusBar):
@@ -102,7 +142,7 @@ class Status(StatusBar):
 
 def form(parent: QWidget | None = None) -> QFormLayout:
     """Formular mit den dichten Abständen der Sammlung."""
-    layout = QFormLayout(parent) if parent is not None else QFormLayout()
+    layout = _Form(parent) if parent is not None else _Form()
     layout.setVerticalSpacing(COMPACT_SPACING)
     layout.setHorizontalSpacing(COMPACT_SPACING_X)
     layout.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)

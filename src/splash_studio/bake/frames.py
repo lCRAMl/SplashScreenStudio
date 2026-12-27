@@ -83,7 +83,8 @@ def surface_crops(media: Path, project: SplashProject, margin: float = 0.2) -> l
             )
         quad = np.asarray(project.surface.quads[index], dtype=float) * (width, height)
         span = quad.max(axis=0) - quad.min(axis=0)
-        span = span * (1 + bulge)            # gebogene Fläche ragt über ihre Ecken hinaus
+        bow = abs(shape.bow_at(index) or 0.0) * float(np.hypot(*(quad[1] - quad[0]))) if shape.curved else 0.0
+        span = span * (1 + bulge) + bow / max(margin, 1e-6)   # gebogene Fläche ragt über ihre Ecken hinaus
         x0, y0 = np.floor(quad.min(axis=0) - margin * span).astype(int)
         x1, y1 = np.ceil(quad.max(axis=0) + margin * span).astype(int)
         x0, y0 = max(0, x0), max(0, y0)

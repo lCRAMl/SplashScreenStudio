@@ -1,29 +1,30 @@
 """Hauptfenster von SplashScreenStudio.
 
-Schritte (Reiter rechts): Video → Fläche → Text & Look → Splash.
+Vier Schritte, oben in der Leiste: 1 Quelle → 2 Fläche → 3 Text → 4 Fertigstellen. PNG-Ordner
+gehen direkt durch alle Schritte; ein Video wird erst beim Export daraus.
 
-Bedienung (Tab „Video“)
-    PNG-Ordner wählen       Ziel und Optionen einstellen, „Konvertieren“ – die fertige
-                            .webp kommt in die Bibliothek und öffnet sich im Tab „Fläche“
-
-Bedienung (Tab „Splash“)
-    F5                      Splash zeigen wie beim Start aus dem Quellcode (Laufzeit-Text am Anker)
-    F6                      Testlauf wie AUTOBUILD: Overlay rechnen (splash_studio.bake), Splash damit zeigen
-
-Bedienung (Tab „Text & Look“)
-    Zonen-Ecken ziehen      Platz für den Text auf der Fläche (Rechteck in Flächen-Koordinaten)
-    „Gerechneten Text“      Vorschau so, wie der Build ihn in jeden Frame rechnet
-
-Bedienung (Fläche)
-    4 Klicks                Fläche im aktuellen Frame setzen: oben links, oben rechts, unten rechts, unten links
-    Ecke ziehen             verschieben – der Frame wird Keyframe, das Tracking läuft neu
-    Umschalt + Ziehen       Anker des Laufzeit-Texts auf der Fläche (Start ohne Build)
+Überall
+    Strg+1 … Strg+4         Schritt wechseln
     Mausrad / rechte Taste  zoomen / Ausschnitt verschieben, F = einpassen
-    ← / →, Pos1 / Ende      Frame wechseln
+    ← / →, Pos1 / Ende      Frame wechseln, auch mit dem Mausrad auf der Zeitleiste
     Bild↑ / Bild↓           vorheriger / nächster Keyframe
     Leertaste               Abspielen / Anhalten
-    Entf                    Keyframe im aktuellen Frame löschen
-    Strg+O / Strg+S         Öffnen / Speichern
+    Strg+O / Strg+S         Öffnen / Projekt speichern
+    F5 / F6                 Splash ohne / mit gerechnetem Text zeigen
+
+Schritt „Fläche“
+    4 Klicks                Fläche im aktuellen Frame setzen, Reihenfolge egal
+    In der Fläche ziehen    ganze Fläche verschieben – der Frame wird Keyframe
+    Ecke ziehen             verschieben – der Frame wird Keyframe, das Tracking läuft neu
+    Raute ziehen            Krümmung (Mitte der Ober- und Unterkante)
+    K / Entf                Keyframe im aktuellen Frame setzen / löschen
+    Umschalt + Ziehen       Anker des Texts beim Start ohne Build (auch in Schritt 4)
+
+Schritt „Text“
+    Zone ziehen             Platz für den Text verschieben, an den Ecken ändern
+    Runder Griff            Text drehen (Umschalt: 15°-Schritte)
+    Weißes Dreieck          Schriftgröße
+    Sonne                   Richtung und Höhe des Lichts
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from __future__ import annotations
 import hashlib
 import tempfile
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QThread, QTimer
@@ -45,6 +47,7 @@ from PyQt6.QtWidgets import (
     QProgressBar,
     QScrollArea,
     QSplitter,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -54,22 +57,35 @@ from qt_splash.tracking import sidecar_path
 from splash_studio import tracking as core
 from splash_studio.bake import TECHNIQUES, Look, TextContent, TextSpec, suggested_settings
 from splash_studio.bake.settings import MIN_LEGIBLE_PX, legibility
-from splash_studio.convert import ConvertPanel
+from splash_studio.bake.surface import SurfaceShape
 
 from . import controls
+from .export_panel import ExportPanel
 from .look_panel import LookPanel, SampleText, critical_frame_reasons
 from .media import ASSETS_DIR, absolute, find_media
-from .model import InvalidSurface, StudioModel, anchor_text, sections_summary
+from .model import InvalidSurface, ProjectMismatch, StudioModel, anchor_text
 from .settings import StudioSettings
-from .splash_panel import SplashPanel
+from .splash_panel import SplashPanel, config_from_dict, config_to_dict
+from .steps import DONE, OPEN, WARN, StepBar
 from .views import FrameView, Timeline
-from .workers import AnalysisWorker, BakeWorker, LoadWorker, PreviewWorker, TrackWorker
+from .workers import (
+    AnalysisWorker,
+    BakeWorker,
+    CurvatureWorker,
+    ExportWorker,
+    LoadWorker,
+    PreviewWorker,
+    ThumbWorker,
+    TrackWorker,
+)
 
 TITLE = "SplashScreenStudio"
 TRACK_DELAY_MS = 250
 ANALYSIS_DELAY_MS = 400
 PREVIEW_DELAY_MS = 60
 WORK_DIR = Path(tempfile.gettempdir()) / "qt_splash_studio"   # Testlauf: Projekt-Stand und Overlay
+STEPS = ["Quelle", "Fläche", "Text", "Fertigstellen"]
+MODES = ["source", "surface", "look", "finish"]       # FrameView.mode je Schritt
 HINT_STYLE = "color: #8b949e;"
 
 
@@ -102,17 +118,25 @@ class MainWindow(QMainWindow):
         self.show_after_load = False      # --show: Splash zeigen, sobald das Medium geladen ist
         self.last_status = ""
         self._bake_worker: BakeWorker | None = None
+        self._export_worker: ExportWorker | None = None
+        self._exported: Path | None = None        # Ordner des letzten Exports dieses Mediums
+        self._thumb_worker: ThumbWorker | None = None
+        self._thumb_gen = 0
+        self._loading_config = False
         self.model = StudioModel()
         self._load_worker: LoadWorker | None = None
         self._track_worker: TrackWorker | None = None
         self._old_workers: list[QThread] = []
+        self._curvature_worker: CurvatureWorker | None = None
+        self._suggest_curvature = False   # nach dem Verfolgen die Krümmung schätzen
+        self._shape_touched = False       # Krümmung von Hand eingestellt: nichts mehr von selbst ändern
         self._generation = 0
         self._track_started = 0.0
         self._track_timer = QTimer(self, singleShot=True, interval=TRACK_DELAY_MS)
         self._track_timer.timeout.connect(self._start_tracking)
         self._play_timer = QTimer(self)
         self._play_timer.timeout.connect(self._play_tick)
-        # Analyse und Vorschau („Text & Look“)
+        # Analyse und Vorschau (ab Schritt 3)
         self._crops = None
         self._analysis = None
         self._suggestions = None
@@ -134,13 +158,14 @@ class MainWindow(QMainWindow):
         self._restore_window()
         self.model.changed.connect(self._refresh)
         self.model.changed.connect(self._schedule_preview)
-        # Fläche geändert ohne neues Tracking (z. B. Krümmung): bei offenem Tab neu messen
+        # Fläche geändert ohne neues Tracking (z. B. Krümmung): in Schritt 3 und 4 neu messen
         self.model.changed.connect(lambda: self.tracking_running() or self._ensure_analysis())
         self.model.tracking_needed.connect(self._schedule_tracking)
+        self.model.corners_placed.connect(self._on_corners_placed)
+        self.view.curvature_dragged.connect(self._shape_by_hand)
         self.model.dirty_changed.connect(lambda _: self._update_title())
         self.rescan_media()
-        # Ohne Medien in der Bibliothek beginnt man mit dem ersten Schritt
-        self.tabs.setCurrentWidget(self.surface_panel if self.media_list.count() else self.video_panel)
+        self._step_changed()
         self._refresh()
         self._update_title()
 
@@ -160,6 +185,7 @@ class MainWindow(QMainWindow):
         fit_btn = controls.Button("Einpassen (F)")
         fit_btn.clicked.connect(self.view.fit)
         self.preview_check = controls.CheckBox("Gerechneten Text zeigen")
+        self.preview_check.setToolTip("Rechnet den Text in den aktuellen Frame, so wie es der Build tut")
         self.preview_check.setChecked(True)
         self.preview_check.toggled.connect(self._toggle_preview)
         player = QHBoxLayout()
@@ -174,40 +200,68 @@ class MainWindow(QMainWindow):
         center_layout.addWidget(self.timeline)
         center_layout.addLayout(player)
 
-        self.splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.splitter.addWidget(self._build_library_panel())
-        self.splitter.addWidget(center)
-        self.tabs = controls.Tabs()
-        self.video_panel = ConvertPanel(self.settings, popups=False)
-        self.video_panel.converted.connect(self._on_converted)
-        self.video_panel.title_hint.connect(lambda hint: self.show_status(f"Video: {hint}") if hint else None)
-        self.tabs.addTab(self.video_panel, "Video")
+        self.tabs = QStackedWidget()
+        self.source_panel = self._build_source_panel()
         self.surface_panel = self._build_surface_panel()
-        self.tabs.addTab(self.surface_panel, "Fläche")
         self.look_panel = LookPanel()
         self.look_panel.settings_changed.connect(self._settings_edited)
         self.look_panel.content_changed.connect(lambda: self._content_edited(self.look_panel.sample_text))
         self.look_panel.apply_suggestions.connect(self.apply_suggestions)
         self.look_panel.reanalyse.connect(lambda: self._ensure_analysis(force=True))
         self.look_panel.frame_requested.connect(self.model.set_frame)
-        self.tabs.addTab(self.look_panel, "Text & Look")
-        self.splash_panel = SplashPanel()
+        self.look_panel.surface_requested.connect(lambda: self.go_to_step(1))
+        self.export_panel = ExportPanel(self.settings)
+        self.export_panel.save_requested.connect(self.save)
+        self.export_panel.export_requested.connect(self.export)
+        self.export_panel.cancel_requested.connect(self.cancel_export)
+        self.splash_panel = SplashPanel(self.export_panel)
         self.splash_panel.show_requested.connect(self.show_splash)
         self.splash_panel.test_run_requested.connect(self.test_run)
         self.splash_panel.content_changed.connect(lambda: self._content_edited(self.splash_panel.sample_text))
-        self.tabs.addTab(self.splash_panel, "Splash")
-        self.tabs.currentChanged.connect(self._tab_changed)
+        self.splash_panel.config_changed.connect(self._config_edited)
+        self.splash_panel.message.connect(self.show_status)
+        # Tempo der PNGs: Vorschau und fertiges Video laufen gleich schnell
+        self.export_panel.fps_spin.valueChanged.connect(self.splash_panel.png_fps.setValue)
+        self.splash_panel.png_fps.valueChanged.connect(self.export_panel.fps_spin.setValue)
+        for panel in (self.source_panel, self.surface_panel, self.look_panel, self.splash_panel):
+            self.tabs.addWidget(panel)
+        self.tabs.currentChanged.connect(self._step_changed)
         self.view.zone_changed.connect(self.look_panel.set_area)
-        self.splitter.addWidget(self.tabs)
-        self.splitter.setStretchFactor(0, 1)
-        self.splitter.setStretchFactor(1, 4)
-        self.splitter.setStretchFactor(2, 1)
-        self.splitter.setSizes([250, 780, 430])
+        self.view.look_dragged.connect(self.look_panel.apply_drag)
+
+        side = QWidget()
+        side_layout = QVBoxLayout(side)
+        side_layout.setContentsMargins(0, 0, 0, 0)
+        side_layout.addWidget(self.tabs, 1)
+        row = QHBoxLayout()
+        self.back_btn = controls.Button("‹ Zurück")
+        self.back_btn.clicked.connect(lambda: self.go_to_step(self.tabs.currentIndex() - 1))
+        self.next_btn = controls.Button("Weiter ›")
+        self.next_btn.clicked.connect(lambda: self.go_to_step(self.tabs.currentIndex() + 1))
+        row.addWidget(self.back_btn, 1)
+        row.addWidget(self.next_btn, 2)
+        side_layout.addLayout(row)
+        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter.addWidget(center)
+        self.splitter.addWidget(side)
+        self.splitter.setStretchFactor(0, 4)
+        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setCollapsible(1, False)
+        self.splitter.setSizes([980, 440])
+        self.step_bar = StepBar(STEPS)
+        self.step_bar.step_selected.connect(self.go_to_step)
+        self.save_btn = controls.Button("Projekt speichern")
+        self.save_btn.setToolTip("Strg+S – legt <Medium>.splash.json neben das Medium")
+        self.save_btn.clicked.connect(self.save)
+        header = QHBoxLayout()
+        header.addWidget(self.step_bar, 1)
+        header.addWidget(self.save_btn)
 
         # Statuszeile: schwebt über einem Platzhalter (wie in APIImageGenerator), daneben der Fortschritt
         root = QWidget()
         root_layout = QVBoxLayout(root)
         root_layout.setContentsMargins(6, 6, 6, 4)
+        root_layout.addLayout(header)
         root_layout.addWidget(self.splitter, 1)
         bottom = QHBoxLayout()
         self.status_slot = QWidget()
@@ -222,8 +276,31 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
         self.status = controls.Status(self.status_slot, root)
 
+    def _build_source_panel(self) -> QWidget:
+        panel = QWidget()
+        root = QVBoxLayout(panel)
+        root.setContentsMargins(0, 0, 0, 0)
+        source = controls.GroupBox("Womit möchtest du arbeiten?")
+        layout = QVBoxLayout(source)
+        for text, tip, slot in (
+            ("PNG-Ordner öffnen …", "Ordner mit nummerierten PNG-Frames aus dem Renderer (Strg+Umschalt+O)", self.open_folder_dialog),
+            ("Video oder Bild öffnen …", "Animiertes WebP, GIF oder ein Einzelbild (Strg+O)", self.open_media_dialog),
+        ):
+            button = controls.Button(text)
+            button.setToolTip(tip)
+            button.clicked.connect(slot)
+            layout.addWidget(button)
+        layout.addWidget(_hint("PNG-Ordner funktionieren direkt in allen Schritten. Du musst vorher nichts umwandeln: "
+                               "Das Video entsteht erst am Ende in Schritt 4."))
+        self.media_info = QLabel("Noch nichts geöffnet")
+        self.media_info.setWordWrap(True)
+        layout.addWidget(self.media_info)
+        root.addWidget(source)
+        root.addWidget(self._build_library_panel(), 1)
+        return panel
+
     def _build_library_panel(self) -> QWidget:
-        panel = controls.GroupBox("Bibliothek")
+        panel = controls.GroupBox("Bibliothek (Doppelklick öffnet)")
         layout = QVBoxLayout(panel)
         self.media_list = QListWidget()
         controls.halo_scrollbars(self.media_list)
@@ -242,33 +319,40 @@ class MainWindow(QMainWindow):
         for button in (add_btn, remove_btn, rescan_btn):
             row.addWidget(button)
         layout.addLayout(row)
-        row = QHBoxLayout()
-        for text, slot in [("Datei …", self.open_media_dialog), ("PNG-Ordner …", self.open_folder_dialog)]:
-            button = controls.Button(text)
-            button.clicked.connect(slot)
-            row.addWidget(button)
-        layout.addLayout(row)
         self.library_label = _hint("–")
         layout.addWidget(self.library_label)
-        self.media_info = QLabel("–")
-        self.media_info.setWordWrap(True)
-        layout.addWidget(self.media_info)
         return panel
 
     def _build_surface_panel(self) -> QWidget:
         body = QWidget()
         layout = QVBoxLayout(body)
         layout.addWidget(_hint(
-            "Fläche: in einem gut sichtbaren Frame die vier Ecken anklicken (oben links, oben rechts, "
-            "unten rechts, unten links). Gut sind kleine, kontrastreiche Punkte wie Schrauben oder "
-            "Kartenecken. In unsicheren Frames (rot) eine Ecke nachziehen – das wird ein Keyframe."
+            "Klicke in einem gut sichtbaren Frame die vier Ecken der Fläche an, Reihenfolge egal. Danach verfolgt "
+            "das Studio sie von selbst. Sitzt sie in einem Frame nicht: dorthin gehen (Mausrad auf der Zeitleiste) "
+            "und eine Ecke oder die ganze Fläche ziehen – der Frame wird zum Keyframe."
         ))
+        self.track_state = QLabel("–")
+        self.track_state.setWordWrap(True)
+        layout.addWidget(self.track_state)
+        self.next_unsure_btn = controls.Button("Nächster unsicherer Frame")
+        self.next_unsure_btn.clicked.connect(self.jump_to_unsure)
+        layout.addWidget(self.next_unsure_btn)
 
         keys = controls.GroupBox("Keyframes")
         keys_layout = QVBoxLayout(keys)
         self.keys_label = QLabel("–")
         self.keys_label.setWordWrap(True)
         keys_layout.addWidget(self.keys_label)
+        row = QHBoxLayout()
+        self.pin_btn = controls.Button("Keyframe hier setzen (K)")
+        self.pin_btn.setToolTip("Die Fläche, wie sie im aktuellen Frame liegt, als Keyframe festhalten")
+        self.pin_btn.clicked.connect(self.pin_keyframe)
+        self.turn_btn = controls.Button("Oben weiterdrehen")
+        self.turn_btn.setToolTip("Die nächste Seite der Fläche wird oben: dreht Text und Krümmungsachse um 90°")
+        self.turn_btn.clicked.connect(self.turn_surface)
+        row.addWidget(self.pin_btn)
+        row.addWidget(self.turn_btn)
+        keys_layout.addLayout(row)
         row = QHBoxLayout()
         self.reset_btn = controls.Button("Ecken neu setzen")
         self.reset_btn.setToolTip("Im aktuellen Frame vier neue Ecken anklicken")
@@ -283,35 +367,6 @@ class MainWindow(QMainWindow):
         keys_layout.addWidget(clear_btn)
         layout.addWidget(keys)
 
-        track = controls.GroupBox("Tracking")
-        form = controls.form(track)
-        self.smooth_slider = controls.Slider(Qt.Orientation.Horizontal)
-        self.smooth_slider.setRange(0, 12)
-        self.smooth_slider.setValue(self.model.smoothing)
-        self.smooth_label = QLabel()
-        self.smooth_slider.valueChanged.connect(self.model.set_smoothing)
-        smooth_row = QHBoxLayout()
-        smooth_row.addWidget(self.smooth_slider, 1)
-        smooth_row.addWidget(self.smooth_label)
-        form.addRow("Glättung:", smooth_row)
-        self.radius_spin = controls.SpinBox()
-        self.radius_spin.setRange(4, 60)
-        self.radius_spin.setSuffix(" px")
-        self.search_spin = controls.SpinBox()
-        self.search_spin.setRange(4, 120)
-        self.search_spin.setSuffix(" px")
-        for spin in (self.radius_spin, self.search_spin):
-            spin.valueChanged.connect(self._apply_tracking_options)
-        form.addRow("Vorlage um jede Ecke:", self.radius_spin)
-        form.addRow("Suchbereich pro Frame:", self.search_spin)
-        self.track_state = QLabel("–")
-        self.track_state.setWordWrap(True)
-        form.addRow("Stand:", self.track_state)
-        self.next_unsure_btn = controls.Button("Nächster unsicherer Frame")
-        self.next_unsure_btn.clicked.connect(self.jump_to_unsure)
-        form.addRow("", self.next_unsure_btn)
-        layout.addWidget(track)
-
         shape_box = controls.GroupBox("Form der Fläche")
         shape_form = controls.form(shape_box)
         self.curvature_spin = controls.DoubleSpinBox()
@@ -321,7 +376,8 @@ class MainWindow(QMainWindow):
         self.curvature_spin.setSuffix(" °")
         self.curvature_spin.setToolTip(
             "Wie weit die Fläche um einen Zylinder läuft (Achse senkrecht, wie ein Schild um einen runden "
-            "Sockel). 0 = flach, > 0 gewölbt zum Betrachter, < 0 hohl. Die vier Ecken bleiben, wo sie sind."
+            "Sockel). 0 = flach, > 0 gewölbt zum Betrachter, < 0 hohl. Je stärker, desto schmaler "
+            "wird die Schrift zu den Rändern. Den Bogen von Ober- und Unterkante im Bild an den Rauten ziehen."
         )
         self.focal_spin = controls.SpinBox()
         self.focal_spin.setRange(0, 50_000)
@@ -336,12 +392,39 @@ class MainWindow(QMainWindow):
         self.shape_label = QLabel("–")
         self.shape_label.setWordWrap(True)
         shape_form.addRow("", self.shape_label)
-        shape_form.addRow(_hint("Gebogen: Die gestrichelten Linien müssen den Kanten der Fläche folgen – "
-                                "Krümmung so lange ändern, bis Ober- und Unterkante passen."))
+        self.suggest_btn = controls.Button("Krümmung vorschlagen")
+        self.suggest_btn.setToolTip("Aus dem Bild schätzen: Kanten der Fläche müssen abgewickelt gerade sein")
+        self.suggest_btn.clicked.connect(self.suggest_curvature)
+        shape_form.addRow("", self.suggest_btn)
+        shape_form.addRow(_hint("Im Bild an den türkisen Rauten (Mitte der Ober- und Unterkante) ziehen, bis die "
+                                "Linien den Kanten der Fläche folgen. Nach den ersten vier Ecken schlägt das "
+                                "Studio die Krümmung selbst vor."))
         layout.addWidget(shape_box)
 
-        anchor = controls.GroupBox("Laufzeit-Text (Start ohne Build)")
-        anchor_layout = QVBoxLayout(anchor)
+        track = controls.Section("Erweitert: Tracking")
+        form = controls.form(track.body)
+        self.smooth_slider = controls.SpinBox()
+        self.smooth_slider.setRange(0, 12)
+        self.smooth_slider.setSuffix(" Frames zu beiden Seiten")
+        self.smooth_slider.setDefault(self.model.smoothing)
+        self.smooth_slider.setValue(self.model.smoothing)
+        self.smooth_slider.setToolTip("Mittelt die Bewegung der Ecken über Nachbar-Frames, gegen Zittern")
+        self.smooth_slider.valueChanged.connect(self.model.set_smoothing)
+        form.addRow("Glättung:", self.smooth_slider)
+        self.radius_spin = controls.SpinBox()
+        self.radius_spin.setRange(4, 60)
+        self.search_spin = controls.SpinBox()
+        self.search_spin.setRange(4, 120)
+        for spin, value in ((self.radius_spin, self.model.radius), (self.search_spin, self.model.search)):
+            spin.setSuffix(" px")
+            spin.setDefault(value)
+            spin.valueChanged.connect(self._apply_tracking_options)
+        form.addRow("Vorlage um jede Ecke:", self.radius_spin)
+        form.addRow("Suchbereich pro Frame:", self.search_spin)
+        layout.addWidget(track)
+
+        anchor = controls.Section("Erweitert: Text beim Start ohne Build")
+        anchor_layout = QVBoxLayout(anchor.body)
         self.anchor_label = QLabel("–")
         self.anchor_label.setWordWrap(True)
         anchor_layout.addWidget(self.anchor_label)
@@ -349,16 +432,6 @@ class MainWindow(QMainWindow):
         anchor_btn.clicked.connect(lambda: self.model.set_anchor((0.5, 0.5)))
         anchor_layout.addWidget(anchor_btn)
         layout.addWidget(anchor)
-
-        project = controls.GroupBox("Projekt")
-        project_layout = QVBoxLayout(project)
-        self.project_label = QLabel("–")
-        self.project_label.setWordWrap(True)
-        project_layout.addWidget(self.project_label)
-        save_btn = controls.Button("Speichern (Strg+S)")
-        save_btn.clicked.connect(self.save)
-        project_layout.addWidget(save_btn)
-        layout.addWidget(project)
         layout.addStretch(1)
 
         panel = QScrollArea()
@@ -388,10 +461,13 @@ class MainWindow(QMainWindow):
         add("Nächster Keyframe", "PgDown", lambda: self._jump_keyframe(1))
         add("Abspielen", "Space", lambda: self.play_btn.toggle())
         add("Keyframe löschen", "Delete", self.delete_keyframe)
+        add("Keyframe setzen", "K", self.pin_keyframe)
         add("Einpassen", "F", self.view.fit)
         add("Ecken anklicken abbrechen", "Escape", self.model.cancel_collecting)
-        add("Splash zeigen", "F5", self.show_splash)
-        add("Testlauf wie AUTOBUILD", "F6", self.test_run)
+        add("Splash ohne gerechneten Text zeigen", "F5", self.show_splash)
+        add("Splash mit gerechnetem Text zeigen", "F6", self.test_run)
+        for index, title in enumerate(STEPS):
+            add(f"Schritt {index + 1}: {title}", f"Ctrl+{index + 1}", lambda _=False, n=index: self.go_to_step(n))
 
     def show_status(self, text: str, _timeout_ms: int = 0, level: str = "info") -> None:
         """Meldung in der Statuszeile; lange Meldungen klappen kurz auf."""
@@ -402,9 +478,75 @@ class MainWindow(QMainWindow):
         geometry = self.settings.blob("geometry")
         if geometry is not None:
             self.restoreGeometry(geometry)
-        splitter = self.settings.blob("splitter")
+        splitter = self.settings.blob("columns")
         if splitter is not None:
             self.splitter.restoreState(splitter)
+
+    # --------------------------------------------------------------- Schritte
+
+    def go_to_step(self, index: int) -> None:
+        self.tabs.setCurrentIndex(max(0, min(self.tabs.count() - 1, index)))
+        self.step_bar.set_current(self.tabs.currentIndex())
+
+    def _step_changed(self, *_: object) -> None:
+        index = self.tabs.currentIndex()
+        self.step_bar.set_current(index)
+        self.view.set_mode(MODES[index])
+        self.preview_check.setVisible(self.text_step_active())
+        self.view.show_preview = self.text_step_active() and self.preview_check.isChecked()
+        self.back_btn.setVisible(index > 0)
+        self.next_btn.setVisible(index < len(STEPS) - 1)
+        if index < len(STEPS) - 1:
+            self.next_btn.setText(f"Weiter: {STEPS[index + 1]} ›")
+        self._ensure_analysis()
+        self._schedule_preview()
+
+    def surface_state(self) -> tuple[str, str]:
+        """Zustand und Hinweis zu Schritt 2."""
+        model = self.model
+        if model.frames is None:
+            return OPEN, "erst ein Medium öffnen"
+        if model.pending:
+            return OPEN, f"Ecke {len(model.pending) + 1} von 4 anklicken"
+        if self.tracking_running():
+            return OPEN, "wird verfolgt …"
+        if not model.complete():
+            return OPEN, "vier Ecken im Bild anklicken"
+        if model.invalid_frames():
+            return WARN, f"Fläche in Frame {model.invalid_frames()[0]} überschlagen"
+        unsure = len(model.low_confidence_frames())
+        if unsure:
+            return WARN, f"{unsure} unsichere Frames ansehen"
+        return DONE, f"alle {model.frame_count} Frames verfolgt"
+
+    def _update_steps(self) -> None:
+        model, bar = self.model, self.step_bar
+        loaded = model.frames is not None
+        bar.set_state(0, DONE if loaded else OPEN,
+                      f"{model.media_path.name} · {model.frame_count} Frames" if loaded else "PNG-Ordner oder Video öffnen")
+        state, hint = self.surface_state()
+        bar.set_state(1, state, hint)
+        ready = loaded and model.complete() and not model.invalid_frames()
+        if not ready:
+            text_state = OPEN, "erst die Fläche festlegen" if loaded else "erst ein Medium öffnen"
+        elif "look" in model.sections and "text" in model.sections:
+            text_state = DONE, TECHNIQUES.get(self.look_panel.technique.currentData(), "")
+        else:
+            text_state = OPEN, "Technik und Text wählen"
+        bar.set_state(2, *text_state)
+        if not loaded:
+            last = OPEN, "ansehen, speichern, exportieren"
+        elif model.dirty:
+            last = OPEN, "Änderungen nicht gespeichert"
+        elif self._exported is not None:
+            last = DONE, f"exportiert nach {self._exported.name}"
+        else:
+            last = OPEN, "ansehen und exportieren"
+        bar.set_state(3, *last)
+        self.save_btn.setEnabled(loaded)
+        self.save_btn.setText("Projekt speichern *" if model.dirty else "Projekt speichern")
+        self.look_panel.set_notice("" if ready else (
+            f"Der Text wird auf die Fläche gerechnet, deshalb muss sie zuerst stehen. Es fehlt: {hint}."))
 
     # ------------------------------------------------------------- Bibliothek
 
@@ -493,20 +635,14 @@ class MainWindow(QMainWindow):
         if folder:
             self.open_media(absolute(folder))
 
-    def _on_converted(self, target: Path) -> None:
-        """Schritt „Video“ fertig: in die Bibliothek, öffnen, weiter mit der Fläche."""
-        target = absolute(target)
-        if not any(_inside(target, folder) for folder in self.library):
-            self.library.append(target.parent)
-            self.settings.set_library_folders(self.library)
-        self.rescan_media()
-        self.show_status(f"Video fertig: {target} – jetzt die Fläche festlegen")
-        if target == self.model.media_path:
-            self.model.media_path = None          # neu geschrieben: frisch laden
-        self.open_media(target)
-
     def open_media(self, path: Path) -> None:
-        if path == self.model.media_path or not self._confirm_discard():
+        if path == self.model.media_path:
+            self.go_to_step(max(1, self.tabs.currentIndex()))    # schon offen
+            return
+        if self.export_running():
+            self.show_status("Erst den Export abwarten oder abbrechen", level="warning")
+            return
+        if not self._confirm_discard():
             return
         self.play_btn.setChecked(False)
         self._stop_tracking()
@@ -529,16 +665,21 @@ class MainWindow(QMainWindow):
     def _on_loaded(self, path: Path, stack: core.FrameStack) -> None:
         self.progress.setVisible(False)
         self._forget_analysis()
+        self._suggest_curvature = self._shape_touched = False
         self.model.load(stack, path)
         self.view.fit()
         message = f"{path.name}: {len(stack)} Frames, {stack.source_size[0]}×{stack.source_size[1]} px"
+        project = None
         try:
             project = self.model.load_project_file()
+        except ProjectMismatch as exc:
+            self._offer_settings(exc)
         except ProjectError as exc:
-            controls.inform(self, TITLE, "Projektdatei passt nicht und wird nicht geladen.", str(exc), kind="warning")
-            project = None
+            controls.inform(self, TITLE, "Projektdatei beschädigt, sie wird nicht geladen.", str(exc), kind="warning")
         if project is not None:
             message += f" · Projekt geladen ({len(self.model.keyframes)} Keyframes)"
+            if self.model.dirty:
+                message += ", an die neue Bildgröße angepasst"
             self.smooth_slider.blockSignals(True)
             self.smooth_slider.setValue(self.model.smoothing)
             self.smooth_slider.blockSignals(False)
@@ -546,9 +687,14 @@ class MainWindow(QMainWindow):
                 self._schedule_tracking()     # Treffer-Qualität neu bestimmen
         elif self.model.legacy_track is not None:
             message += " · alte .track.json: deren Textposition wird übernommen"
+        if self.model.mirrored():
+            message += " · Fläche ist gespiegelt angelegt: „Oben weiterdrehen“ richtet sie auf"
         self._load_look_settings()
+        self._exported = None
         self.splash_panel.set_media(path)
-        if self.tabs.currentWidget() is self.video_panel:
+        self.export_panel.set_media(path, stack.source_size)
+        self._load_splash_config()
+        if self.tabs.currentWidget() is self.source_panel:
             self.tabs.setCurrentWidget(self.surface_panel)   # nächster Schritt
         self.show_status(message)
         self._refresh()
@@ -556,6 +702,41 @@ class MainWindow(QMainWindow):
         if self.show_after_load:
             self.show_after_load = False
             QTimer.singleShot(0, self.show_splash)
+
+    def _offer_settings(self, mismatch: ProjectMismatch) -> None:
+        """Projekt neben dem Medium passt nicht mehr: wenigstens Text und Look übernehmen?"""
+        saved = mismatch.project
+        info = (f"{mismatch}. Das Medium wurde wohl neu gerendert, die Fläche musst du neu setzen. "
+                "Die alte Projektdatei bleibt beim Speichern als Sicherung erhalten.")
+        if not {"text", "look"} & set(saved.sections):
+            controls.inform(self, TITLE, "Projektdatei passt nicht zum Medium.", info, kind="warning")
+            return
+        answer = controls.ask(self, TITLE, "Projektdatei passt nicht zum Medium.", info, kind="warning",
+                              buttons=(("adopt", "Schrift und Look übernehmen"), ("new", "Neu beginnen")), default="adopt")
+        if answer == "adopt":
+            self.model.adopt_settings(saved)
+
+    def _load_splash_config(self) -> None:
+        """Einstellungen aus Schritt 4 aus dem Projekt; ohne gelten die aktuellen weiter."""
+        panel, model = self.splash_panel, self.model
+        self._loading_config = True
+        try:
+            if model.splash_config:
+                panel.apply_config(config_from_dict(model.splash_config))
+            elif model.media_path.is_dir():
+                panel.png_fps.setValue(self.export_panel.fps_spin.value())
+        except (TypeError, ValueError) as exc:
+            panel.log(f"Splash-Einstellungen im Projekt ungültig, sie bleiben wie eingestellt: {exc}")
+        finally:
+            self._loading_config = False
+
+    def _config_edited(self) -> None:
+        if self._loading_config or self.model.frames is None:
+            return
+        try:
+            self.model.set_splash_config(config_to_dict(self.splash_panel.current_config()))
+        except ValueError:
+            pass                          # gerade halb getippt (z. B. Farbe) – gemeldet wird es beim Zeigen
 
     # -------------------------------------------------------------- Tracking
 
@@ -603,6 +784,8 @@ class MainWindow(QMainWindow):
         self.show_status(
             f"Fläche verfolgt in {seconds:.1f} s" + (f" · {unsure} unsichere Frames" if unsure else ""), 8000
         )
+        if self._suggest_curvature:
+            self.suggest_curvature()
 
     def _on_worker_finished(self, worker: TrackWorker) -> None:
         if worker is self._track_worker:
@@ -629,24 +812,69 @@ class MainWindow(QMainWindow):
         self.progress.setMaximum(max(total, 1))
         self.progress.setValue(done)
 
-    def _shape_edited(self) -> None:
-        from splash_studio.bake.surface import SurfaceShape
+    def _on_corners_placed(self) -> None:
+        """Erste Fläche des Mediums: nach dem Verfolgen gleich die Krümmung vorschlagen."""
+        if len(self.model.keyframes) == 1 and not self._shape_touched and not self.model.shape.curved:
+            self._suggest_curvature = True
 
-        self.model.set_shape(SurfaceShape(self.curvature_spin.value(), float(self.focal_spin.value())))
+    def suggest_curvature(self) -> None:
+        """Krümmung im Hintergrund aus dem Bild schätzen und eintragen."""
+        model = self.model
+        geometry = model.geometry()
+        if geometry is None or not model.complete() or self.tracking_running() and not self._suggest_curvature:
+            self.show_status("Krümmung vorschlagen: erst die Fläche vollständig verfolgen lassen")
+            return
+        self._suggest_curvature = False
+        if self._curvature_worker is not None:
+            self._retire(self._curvature_worker)
+        unsure = set(model.low_confidence_frames())
+        usable = [i for i in range(model.frame_count) if i not in unsure]
+        worker = CurvatureWorker(model.surface_version, model.frames.gray, model.quads(), usable,
+                                 model.source_size, geometry[1])
+        worker.done.connect(self._on_curvature)
+        self._curvature_worker = worker
+        worker.start()
+
+    def _on_curvature(self, version: int, shape: SurfaceShape | None) -> None:
+        if version != self.model.surface_version:
+            return                        # Fläche inzwischen geändert
+        if shape is None:
+            self.show_status("Krümmung nicht erkennbar (keine durchgehenden Kanten) – im Bild an den Rauten ziehen")
+            return
+        self.model.set_shape(replace(shape, focal=self.model.shape.focal))
+        self.show_status(f"Krümmung vorgeschlagen: {shape.curvature:.0f}° – im Bild an den Rauten nachziehen"
+                         if shape.curved else "Krümmung: Fläche wirkt flach – sonst im Bild an den Rauten ziehen")
+
+    def wait_for_curvature(self, timeout_ms: int = 20_000) -> bool:
+        """Für Tests: wartet auf Verfolgung und Krümmungs-Vorschlag."""
+        from PyQt6.QtWidgets import QApplication
+
+        deadline = time.monotonic() + timeout_ms / 1000
+        while time.monotonic() < deadline:
+            QApplication.processEvents()
+            worker = self._curvature_worker
+            if not (self.tracking_running() or self._suggest_curvature or (worker is not None and worker.isRunning())):
+                QApplication.processEvents()
+                return True
+            time.sleep(0.01)
+        return False
+
+    def _shape_by_hand(self) -> None:
+        self._shape_touched, self._suggest_curvature = True, False
+
+    def _shape_edited(self) -> None:
+        self._shape_by_hand()
+        self.model.set_shape(replace(self.model.shape, curvature=self.curvature_spin.value(),
+                                     focal=float(self.focal_spin.value())))
 
     def _apply_tracking_options(self) -> None:
         self.model.set_tracking_options(self.radius_spin.value(), self.search_spin.value())
 
     # ------------------------------------------------- Analyse und Vorschau
 
-    def look_tab_active(self) -> bool:
-        return self.tabs.currentWidget() is self.look_panel
-
-    def _tab_changed(self) -> None:
-        self.view.look_mode = self.look_tab_active()
-        self.view.update()
-        self._ensure_analysis()
-        self._schedule_preview()
+    def text_step_active(self) -> bool:
+        """Schritt 3 oder 4: Dort ist der gerechnete Text zu sehen."""
+        return self.tabs.currentWidget() in (self.look_panel, self.splash_panel)
 
     def _forget_analysis(self) -> None:
         if self._analysis_worker is not None:
@@ -654,12 +882,19 @@ class MainWindow(QMainWindow):
             self._analysis_worker = None
         self._crops = self._analysis = self._suggestions = self._renderer = None
         self._analysed_version = -1
+        if self._thumb_worker is not None:
+            self._retire(self._thumb_worker)
+            self._thumb_worker = None
+        self._thumb_gen += 1
+        self.view.text_box = self.view.text_size = None
+        self.look_panel.set_analysis(None)
+        self.look_panel.gallery.clear_thumbnails()
         self.view.set_preview(-1, None)
         self.look_panel.set_analysis_text("Noch nicht analysiert – erst die Fläche vollständig verfolgen.", suggestions=False)
         self.look_panel.set_critical_frames([])
 
     def _load_look_settings(self) -> None:
-        """Einstellungen aus dem Projekt in den Tab; ohne Projekt-Einstellungen die Standardwerte."""
+        """Einstellungen aus dem Projekt in Schritt 3; ohne Projekt-Einstellungen die Standardwerte."""
         try:
             spec = TextSpec.from_dict(self.model.sections.get("text"))
             look = Look.from_dict(self.model.sections.get("look"))
@@ -669,7 +904,7 @@ class MainWindow(QMainWindow):
         self.look_panel.set_settings(spec, look)
         self.look_panel.set_sample(self.model.preview_text)
         self.splash_panel.sample_text.set_sample(self.model.preview_text)
-        self.view.zone = spec.area
+        self.view.set_look(spec, look, light_used=self.look_panel.uses_light())
 
     def analysis_running(self) -> bool:
         return self._analysis_timer.isActive() or (
@@ -677,8 +912,8 @@ class MainWindow(QMainWindow):
         )
 
     def _ensure_analysis(self, *, force: bool = False) -> None:
-        """Fläche messen, sobald der Tab offen ist und die Fläche sich geändert hat."""
-        if self.model.frames is None or not (self.look_tab_active() or force):
+        """Fläche messen, sobald sie gebraucht wird und die Fläche sich geändert hat."""
+        if self.model.frames is None or not (self.text_step_active() or force):
             return
         if not force and self._analysed_version == self.model.surface_version:
             return
@@ -727,9 +962,27 @@ class MainWindow(QMainWindow):
         ]
         self.look_panel.set_analysis_text("\n".join(lines), suggestions=True)
         self.look_panel.set_critical_frames(critical_frame_reasons(analysis))
+        self.look_panel.set_analysis(analysis, suggestions.ranking)
+        self._start_thumbnails()
         if "look" not in self.model.sections and "text" not in self.model.sections:
             self.apply_suggestions()     # noch nichts eingestellt: mit den Vorschlägen beginnen
         self._schedule_preview()
+
+    def _start_thumbnails(self) -> None:
+        """Galerie mit Bildern auf der eigenen Fläche füllen, Vorschläge zuerst."""
+        if self._thumb_worker is not None:
+            self._retire(self._thumb_worker)
+        self._thumb_gen += 1
+        ranking = self._suggestions.ranking
+        order = [*ranking, *(t for t in TECHNIQUES if t not in ranking)]
+        worker = ThumbWorker(self._thumb_gen, self._crops[self._analysis.sharpest], self._analysis, order)
+        worker.done.connect(self._on_thumbnail)
+        self._thumb_worker = worker
+        worker.start(QThread.Priority.LowPriority)
+
+    def _on_thumbnail(self, generation: int, technique: str, image) -> None:  # noqa: ANN001
+        if generation == self._thumb_gen:
+            self.look_panel.gallery.set_thumbnail(technique, image)
 
     def apply_suggestions(self) -> None:
         if self._suggestions is None:
@@ -746,12 +999,12 @@ class MainWindow(QMainWindow):
             return
         self.model.set_section("text", spec.to_dict())
         self.model.set_section("look", look.to_dict())
-        self.view.zone = spec.area
-        self.view.update()
+        self.view.set_look(spec, look, light_used=self.look_panel.uses_light())
+        self._update_steps()
         self._schedule_preview()
 
     def _content_edited(self, source: SampleText) -> None:
-        """Text in einem Tab geändert: im anderen nachziehen, Vorschau neu."""
+        """Text in Schritt 3 oder 4 geändert: im anderen nachziehen, Vorschau neu."""
         sample = source.sample()
         for target in (self.look_panel.sample_text, self.splash_panel.sample_text):
             if target is not source:
@@ -767,12 +1020,12 @@ class MainWindow(QMainWindow):
         return self.splash_panel.content()
 
     def _toggle_preview(self, on: bool) -> None:
-        self.view.show_preview = on
+        self.view.show_preview = on and self.text_step_active()
         self.view.update()
         self._schedule_preview()
 
     def _schedule_preview(self) -> None:
-        if self._analysis is not None and self.preview_check.isChecked():
+        if self._analysis is not None and self.preview_check.isChecked() and self.text_step_active():
             self._preview_timer.start()
 
     def preview_running(self) -> bool:
@@ -806,7 +1059,15 @@ class MainWindow(QMainWindow):
         smallest, worst = legibility(renderer.layout, self._analysis, renderer.size[1])
         notes = [f"Kleinste Versalhöhe {smallest:.1f} px (Frame {worst})"
                  + (" – zu klein, größer oder weniger Zeilen" if smallest < MIN_LEGIBLE_PX else "")]
-        if not renderer.layout.fits:
+        layout, (width, height) = renderer.layout, renderer.size
+        self.view.text_size = layout.title_px * renderer.spec.title_scale / height
+        if layout.lines:
+            boxes = [line.box for line in layout.lines]
+            self.view.text_box = (min(b[0] for b in boxes) / width, min(b[1] for b in boxes) / height,
+                                  max(b[2] for b in boxes) / width, max(b[3] for b in boxes) / height)
+        if layout.fits and self.view.text_size < 0.97 * renderer.spec.max_size:
+            notes.append("Der Text füllt die Zone – für größere Schrift die Zone an den Ecken aufziehen")
+        if not layout.fits:
             notes.append("Der Text passt selbst in kleinster Schrift nicht in die Zone")
         if renderer.look.occlusion:
             notes.append(f"In Frame {frame} verdeckt: {rendered.occluded:.0%}")
@@ -844,7 +1105,7 @@ class MainWindow(QMainWindow):
         return path
 
     def _runtime_text_info(self) -> str:
-        """Wohin der Laufzeit-Text gehört – für die Medien-Infos im Tab „Splash“."""
+        """Wohin der Laufzeit-Text gehört – für die Medien-Infos in Schritt 4."""
         model = self.model
         if model.frames is None:
             return "–"
@@ -874,7 +1135,7 @@ class MainWindow(QMainWindow):
         return self._bake_worker is not None and self._bake_worker.isRunning()
 
     def test_run(self) -> None:
-        """F6: Overlay mit dem Text des Tabs rechnen wie der Build, dann den Splash damit zeigen."""
+        """F6: Overlay mit dem aktuellen Text rechnen wie der Build, dann den Splash damit zeigen."""
         panel = self.splash_panel
         if self.bake_running():
             panel.log("Testlauf läuft schon …")
@@ -891,7 +1152,7 @@ class MainWindow(QMainWindow):
             panel.log(f"Testlauf nicht möglich: {exc}")
             return
         if "text" not in project.sections or "look" not in project.sections:
-            panel.log("Testlauf nicht möglich: Schrift und Look fehlen – im Tab „Text & Look“ einstellen")
+            panel.log("Testlauf nicht möglich: Schrift und Look fehlen – in Schritt 3 einstellen")
             return
         try:
             content = self.current_content()
@@ -953,6 +1214,81 @@ class MainWindow(QMainWindow):
         QApplication.processEvents()
         return self._bake_worker is None
 
+    # -------------------------------------------------------------- Export
+
+    def export_running(self) -> bool:
+        return self._export_worker is not None
+
+    def export(self, video_only: bool = False) -> None:
+        """Schritt 4: Video und Projekt (auf Wunsch mit Overlay) in den gewählten Ordner schreiben."""
+        panel, media = self.export_panel, self.model.media_path
+        if media is None or self.export_running():
+            return
+        project = content = None
+        if not video_only:
+            if self.tracking_running():
+                self.wait_for_tracking()
+            try:
+                project = self.model.to_project()
+            except ValueError as exc:
+                controls.inform(self, TITLE, "Es fehlt noch die Fläche.", str(exc), kind="warning")
+                self.go_to_step(1)
+                return
+            if "text" not in project.sections or "look" not in project.sections:
+                controls.inform(self, TITLE, "Es fehlen noch Schrift und Technik.",
+                                "Wähle sie in Schritt 3, der Build braucht beides.", kind="warning")
+                self.go_to_step(2)
+                return
+        try:
+            targets = panel.targets(video_only=video_only)
+            if panel.overlay_check.isChecked() and not video_only:
+                content = self.current_content()
+        except ValueError as exc:
+            panel.show_message(f"Nicht exportiert: {exc}")
+            return
+        existing = [path.name for path in targets if path != media and path.exists()]
+        if existing and controls.ask(self, TITLE, "Vorhandene Dateien überschreiben?",
+                                     f"In {targets[0].parent}: {', '.join(existing)}", kind="warning") != "yes":
+            return
+        panel.remember()
+        worker = ExportWorker(media, project, targets[0].parent, panel.name_edit.text(), panel.options(), content)
+        worker.progress.connect(panel.show_progress)
+        worker.log.connect(self.splash_panel.log)
+        worker.done.connect(self._on_exported)
+        worker.failed.connect(lambda message: panel.show_message(f"Export fehlgeschlagen: {message}"))
+        worker.cancelled.connect(lambda: panel.show_message("Export abgebrochen"))
+        worker.finished.connect(self._on_export_finished)
+        self._export_worker = worker
+        panel.set_running(True)
+        self.show_status(f"Exportiere nach {targets[0].parent} …")
+        worker.start()
+
+    def cancel_export(self) -> None:
+        if self._export_worker is not None:
+            self._export_worker.requestInterruption()
+            self.show_status("Export wird abgebrochen …")
+
+    def _on_exported(self, result) -> None:  # noqa: ANN001 – ExportResult
+        if len(result.files) > 1:
+            self._exported = result.folder
+        self.export_panel.show_result(result)
+        self.show_status(f"Exportiert: {', '.join(path.name for path in result.files)}")
+        self._update_steps()
+
+    def _on_export_finished(self) -> None:
+        self._export_worker = None
+        self.export_panel.set_running(False)
+
+    def wait_for_export(self, timeout_ms: int = 60_000) -> bool:
+        """Für Tests: wartet, bis der Export fertig ist."""
+        from PyQt6.QtWidgets import QApplication
+
+        deadline = time.monotonic() + timeout_ms / 1000
+        while self.export_running() and time.monotonic() < deadline:
+            QApplication.processEvents()
+            time.sleep(0.01)
+        return not self.export_running()
+
     # ---------------------------------------------------------- Bedienung
 
     def start_new_quad(self) -> None:
@@ -961,7 +1297,16 @@ class MainWindow(QMainWindow):
             return
         self.model.start_collecting()
         self.view.setFocus()
-        self.show_status("Vier Ecken anklicken: oben links, oben rechts, unten rechts, unten links – Esc bricht ab", 8000)
+        self.show_status("Vier Ecken anklicken, Reihenfolge egal – Esc bricht ab", 8000)
+
+    def pin_keyframe(self) -> None:
+        if self.model.pin_keyframe(self.model.current):
+            self.show_status(f"Keyframe in Frame {self.model.current} gesetzt", 4000)
+
+    def turn_surface(self) -> None:
+        turned, curved = not self.model.mirrored(), self.model.shape.curved
+        if self.model.turn_surface() and turned and curved:
+            self._suggest_curvature = True    # andere Achse: neu schätzen
 
     def delete_keyframe(self) -> None:
         if self.model.remove_keyframe(self.model.current):
@@ -1014,11 +1359,23 @@ class MainWindow(QMainWindow):
         except ValueError as exc:
             controls.inform(self, TITLE, "Nicht gespeichert.", str(exc), kind="warning")
             return False
+        note = ""
+        if self.model.replaces_foreign and path.is_file():
+            note = f" · altes Projekt gesichert als {self._back_up(path).name}"
         save_project(project, path)
         self.model.mark_saved()
-        self.show_status(f"Gespeichert: {path}", 6000)
+        self.show_status(f"Gespeichert: {path}{note}", 6000)
         self._refresh()
         return True
+
+    @staticmethod
+    def _back_up(path: Path) -> Path:
+        """Projekt eines anderen Renderings nicht überschreiben, sondern daneben aufheben."""
+        number = 1
+        while (backup := path.with_name(f"{path.name}.alt{number}")).exists():
+            number += 1
+        path.rename(backup)
+        return backup
 
     def _confirm_discard(self) -> bool:
         if not self.model.dirty:
@@ -1034,6 +1391,7 @@ class MainWindow(QMainWindow):
     # --------------------------------------------------------------- Anzeige
 
     def _update_title(self) -> None:
+        self._update_steps()
         name = self.model.media_path.name if self.model.media_path is not None else "kein Medium"
         self.setWindowTitle(f"{TITLE} – {name}{' *' if self.model.dirty else ''}")
 
@@ -1050,7 +1408,10 @@ class MainWindow(QMainWindow):
             else "noch keine – vier Ecken anklicken"
         )
         self.delete_btn.setEnabled(model.current in model.keyframes)
-        self.smooth_label.setText(f"±{model.smoothing}")
+        has_quad = model.quad(model.current) is not None
+        self.pin_btn.setEnabled(has_quad and model.current not in model.keyframes)
+        self.turn_btn.setEnabled(has_quad)
+        self.suggest_btn.setEnabled(has_quad)
         for spin, value in ((self.radius_spin, model.radius), (self.search_spin, model.search)):
             spin.blockSignals(True)
             spin.setValue(value)
@@ -1065,9 +1426,9 @@ class MainWindow(QMainWindow):
         elif model.stored is not None:
             state = "aus der Projektdatei"
         else:
-            state = "–"
+            state = "Noch keine Fläche"
         self.track_state.setText(state)
-        self.next_unsure_btn.setEnabled(bool(unsure))
+        self.next_unsure_btn.setVisible(bool(unsure))
         shape = model.shape
         for spin, value in ((self.curvature_spin, shape.curvature), (self.focal_spin, int(round(shape.focal)))):
             if spin.value() != value:
@@ -1079,7 +1440,9 @@ class MainWindow(QMainWindow):
             self.shape_label.setText("–")
         elif shape.curved:
             source = "vorgegeben" if shape.focal else "geschätzt"
-            self.shape_label.setText(f"gebogen · abgewickelt {geometry[0]:.2f} : 1 · Brennweite {geometry[1]:.0f} px ({source})")
+            bow = shape.bow_at(model.current)
+            arc = "Bogen aus der Perspektive" if bow is None else f"Bogen {bow * 100:+.1f} %"
+            self.shape_label.setText(f"{arc} · gebogen, {'nach vorn gewölbt' if shape.curvature > 0 else 'hohl'} · abgewickelt {geometry[0]:.2f} : 1 · Brennweite {geometry[1]:.0f} px ({source})")
         else:
             self.shape_label.setText(f"flach · Seitenverhältnis {geometry[0]:.2f} : 1")
         self.anchor_label.setText(
@@ -1087,11 +1450,10 @@ class MainWindow(QMainWindow):
             "Nur für den Start ohne Build; mit gerechnetem Overlay steht der Text auf der Fläche."
         )
         path = model.project_file()
-        if path is None:
-            self.project_label.setText("–")
-        else:
+        if path is not None:
             exists = "vorhanden" if path.is_file() else "neu"
-            self.project_label.setText(f"{path.name} ({exists})\nweitere Abschnitte: {sections_summary(model.sections)}")
+            self.export_panel.project_label.setText(
+                f"{path.name} neben dem Medium ({exists}). Enthält Fläche, Text, Technik und Splash-Einstellungen.")
         self.splash_panel.set_text_info(self._runtime_text_info())
         self._update_title()
 
@@ -1110,20 +1472,22 @@ class MainWindow(QMainWindow):
             self.open_media(paths[0])
 
     def closeEvent(self, event: QCloseEvent | None) -> None:
-        if not self.video_panel.confirm_close() or not self._confirm_discard():
+        if self.export_running() and controls.ask(
+            self, TITLE, "Der Export läuft noch. Abbrechen und schließen?", kind="warning"
+        ) != "yes" or not self._confirm_discard():
             if event is not None:
                 event.ignore()
             return
         self.settings.set_blob("geometry", self.saveGeometry())
-        self.settings.set_blob("splitter", self.splitter.saveState())
+        self.settings.set_blob("columns", self.splitter.saveState())
         self.settings.sync()
         self._play_timer.stop()
         self._stop_tracking()
         self._analysis_timer.stop()
         self._preview_timer.stop()
         self.splash_panel.shutdown()
-        for worker in [self._load_worker, self._track_worker, self._analysis_worker, self._preview_worker,
-                       self._bake_worker, *self._old_workers]:
+        for worker in [self._load_worker, self._track_worker, self._curvature_worker, self._analysis_worker, self._preview_worker,
+                       self._bake_worker, self._export_worker, self._thumb_worker, *self._old_workers]:
             if worker is not None:
                 worker.requestInterruption()
                 worker.wait()

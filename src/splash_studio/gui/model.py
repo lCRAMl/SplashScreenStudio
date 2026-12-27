@@ -7,6 +7,7 @@ unten links. Ins Projekt (``*.splash.json``) gehen sie relativ zur Bildgröße.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -26,9 +27,16 @@ from qt_splash import (
 )
 from qt_splash.project import is_convex, quad_point
 
-from splash_studio.bake.surface import OUTSIDE, SurfaceShape, estimate_focal, frame_warp, metric_aspect
-
-CORNER_NAMES = ("oben links", "oben rechts", "unten rechts", "unten links")
+from splash_studio.bake.surface import (
+    OUTSIDE,
+    SurfaceShape,
+    curvature_for_bow,
+    estimate_focal,
+    frame_warp,
+    is_mirrored,
+    metric_aspect,
+    upright,
+)
 
 
 class InvalidSurface(ValueError):
@@ -37,7 +45,18 @@ class InvalidSurface(ValueError):
     def __init__(self, frames: list[int], message: str) -> None:
         super().__init__(message)
         self.frames = frames
+
+
+class ProjectMismatch(ProjectError):
+    """Projekt gehört zu einem anderen Stand des Mediums (andere Frames oder anderes Format)."""
+
+    def __init__(self, project: SplashProject, message: str) -> None:
+        super().__init__(message)
+        self.project = project
+
+
 EDITOR_SECTION = "editor"
+MAX_DRAG_BOW = 0.4               # × Sehnenlänge – so weit lässt sich der Bogen ziehen
 
 
 class StudioModel(QObject):
@@ -46,6 +65,7 @@ class StudioModel(QObject):
     changed = pyqtSignal()           # Frame, Fläche, Tracking
     tracking_needed = pyqtSignal()   # Keyframes geändert → neu verfolgen
     dirty_changed = pyqtSignal(bool)
+    corners_placed = pyqtSignal()    # vier Ecken angeklickt
 
     def __init__(self) -> None:
         super().__init__()
@@ -66,6 +86,8 @@ class StudioModel(QObject):
         self.dirty = False
         self.surface_version = 0                           # zählt jede Änderung der Fläche (für die Analyse)
         self.preview_text: dict[str, Any] = {}             # Beispieltext der Vorschau (Abschnitt editor)
+        self.splash_config: dict[str, Any] = {}            # Werte aus Schritt 4 (Abschnitt editor)
+        self.replaces_foreign = False                      # neben dem Medium liegt ein Projekt, das nicht passt
         self._smoothed: np.ndarray | None = None
         self._geometry: tuple[int, float, float] | None = None   # (surface_version, Seitenverhältnis, Brennweite)
 
@@ -129,7 +151,7 @@ class StudioModel(QObject):
         self.current = 0
         self.keyframes, self.result, self.stored, self._smoothed = {}, None, None, None
         self.anchor, self.sections, self.pending, self.collecting = None, {}, [], False
-        self.preview_text = {}
+        self.preview_text, self.splash_config, self.replaces_foreign = {}, {}, False
         self.surface_version += 1
         self.smoothing, self.radius, self.search = 3, core.CORNER_RADIUS, core.CORNER_SEARCH
         self.legacy_track = self._read_legacy_track(media_path)
@@ -162,14 +184,72 @@ class StudioModel(QObject):
         if len(self.pending) == 4:
             quad = np.array(self.pending, dtype=float)
             self.pending, self.collecting = [], False
+            quad = self._ordered(quad)
             if not is_convex([tuple(p) for p in quad]):
                 self.changed.emit()
-                raise ValueError("Die vier Ecken ergeben kein gültiges Viereck – Reihenfolge: "
-                                 + ", ".join(CORNER_NAMES))
+                raise ValueError("Die vier Ecken ergeben kein gültiges Viereck – eine liegt zwischen den anderen")
             self.set_keyframe(self.current, quad)
+            self.corners_placed.emit()
             return True
         self.changed.emit()
         return False
+
+    def _ordered(self, quad: np.ndarray) -> np.ndarray:
+        """Angeklickte Ecken sortieren: wie die vorhandene Fläche, sonst aufrecht (Reihenfolge egal)."""
+        quad = upright(quad)
+        others = [k for k in self.keyframes if k != self.current]
+        known = self.quad(self.current)
+        if known is None and others:      # noch nicht verfolgt: nächster Keyframe
+            known = self.keyframes[min(others, key=lambda k: abs(k - self.current))]
+        if known is None or not (others or self.stored is not None):
+            return quad                   # einziger Keyframe wird ersetzt: neu ausrichten
+        if is_mirrored(known):
+            quad = quad[::-1]
+        shape = known - known.mean(axis=0)
+        return min((np.roll(quad, -k, axis=0) for k in range(4)),
+                   key=lambda q: float(((q - q.mean(axis=0) - shape) ** 2).sum()))
+
+    def pin_keyframe(self, frame: int) -> bool:
+        """Fläche, wie sie in ``frame`` liegt, als Keyframe festhalten."""
+        quad = self.quad(frame)
+        if quad is None or frame in self.keyframes:
+            return False
+        self.set_keyframe(frame, quad)
+        return True
+
+    def mirrored(self) -> bool:
+        quad = self.quad(self.current)
+        return quad is not None and is_mirrored(quad)
+
+    def turn_surface(self) -> bool:
+        """Oberkante der Fläche um eine Seite weiterdrehen; eine gespiegelte Fläche wird aufgerichtet."""
+        quad = self.quad(self.current)
+        if quad is None:
+            return False
+        if is_mirrored(quad):
+            target = upright(quad)
+            order = [int(np.argmin(((quad - p) ** 2).sum(axis=1))) for p in target]
+            shape = self.shape            # vorn und hinten tauschen: Wölbung im Bild behalten
+            if shape.curved:
+                flip = {(3, 2, 1, 0): -1, (1, 0, 3, 2): 1}.get(tuple(order), 0)      # sonst: andere Achse
+                bows = tuple((f, flip * b) for f, b in shape.bow) if flip else ()
+                self.sections["shape"] = SurfaceShape(-shape.curvature, shape.focal, bows).to_dict()
+        else:
+            order = [1, 2, 3, 0]
+            focal = self.shape.focal      # die Krümmungsachse dreht mit: alte Wölbung passt nicht mehr
+            self.sections.pop("shape", None)
+            if focal:
+                self.sections["shape"] = SurfaceShape(0.0, focal).to_dict()
+        if self.anchor is not None:       # Anker bleibt an derselben Stelle im Bild
+            self.anchor = core.to_surface(quad[order], quad_point([tuple(p) for p in quad], *self.anchor))
+        self.keyframes = {k: q[order] for k, q in self.keyframes.items()}
+        if self.stored is not None:
+            self.stored = self.stored[:, order]
+        if self.result is not None:
+            self.result = replace(self.result, quads=self.result.quads[:, order],
+                                  confidence=self.result.confidence[:, order])
+        self._touch(tracking=bool(self.keyframes))
+        return True
 
     def set_keyframe(self, frame: int, quad: np.ndarray, *, final: bool = True) -> None:
         self.keyframes[frame] = np.asarray(quad, dtype=float).copy()
@@ -238,7 +318,7 @@ class StudioModel(QObject):
 
     def set_shape(self, shape: SurfaceShape) -> None:
         """Krümmung/Brennweite ändern – zählt als Änderung der Fläche (Analyse läuft neu)."""
-        data = shape.to_dict() if (shape.curved or shape.focal) else None
+        data = shape.to_dict() if (shape.curved or shape.focal or shape.bow) else None
         if data == self.sections.get("shape"):
             return
         if data is None:
@@ -261,12 +341,47 @@ class StudioModel(QObject):
             self._geometry = (self.surface_version, shape.unrolled_aspect(chord), focal)
         return self._geometry[1], self._geometry[2]
 
+    def bow_towards(self, frame: int, v: float, point: tuple[float, float]) -> float | None:
+        """Bogen, mit dem die Mitte der Linie ``v`` (0 = Oberkante, 1 = Unterkante) auf Höhe von ``point`` liegt."""
+        quad, geometry = self.quad(frame), self.geometry()
+        if quad is None or geometry is None:
+            return None
+        shape = self.shape if self.shape.curved else SurfaceShape(75.0)
+        size = (geometry[0] * 100, 100.0)
+
+        def middle(bow: float) -> np.ndarray:
+            warp = frame_warp(quad, size, shape, focal=geometry[1], frame_size=self.source_size, bow=bow)
+            return warp.forward(np.array([size[0] / 2, v * size[1]]))
+
+        bow = 0.0
+        for _ in range(3):                # fast linear: Newton mit Differenzen
+            here = middle(bow)
+            step = (middle(bow + 0.01) - here) / 0.01
+            bow = float(np.clip(bow + (np.asarray(point) - here) @ step / max(step @ step, 1e-9),
+                                -MAX_DRAG_BOW, MAX_DRAG_BOW))
+        return bow
+
+    def set_bow(self, frame: int, bow: float, *, derive: bool) -> None:
+        """Bogen in ``frame`` setzen; die übrigen Frames wandern gleich weit mit.
+
+        ``derive``: Krümmung aus dem Bogen ableiten (die Fläche war vorher flach).
+        """
+        shape = self.shape
+        if shape.bow and shape.curved:
+            delta = bow - shape.bow_at(frame)
+            bows = tuple((f, round(float(np.clip(b + delta, -MAX_DRAG_BOW, MAX_DRAG_BOW)), 4)) for f, b in shape.bow)
+        else:
+            bows = ((frame, round(bow, 4)),)
+        curvature = curvature_for_bow(bow) if derive else shape.curvature
+        self.set_shape(SurfaceShape(curvature, shape.focal, bows))
+
     def _warp(self, frame: int):  # noqa: ANN202 – SurfaceWarp | None
         quad, geometry = self.quad(frame), self.geometry()
         if quad is None or geometry is None:
             return None
         aspect, focal = geometry
-        return frame_warp(quad, (aspect * 100.0, 100.0), self.shape, focal=focal, frame_size=self.source_size)
+        return frame_warp(quad, (aspect * 100.0, 100.0), self.shape, focal=focal,
+                          frame_size=self.source_size, bow=self.shape.bow_at(frame))
 
     def uv_to_image(self, frame: int, uv: np.ndarray) -> np.ndarray | None:
         """Flächen-Koordinaten (…, 2; 0..1, bei gebogener Fläche abgewickelt) → Bildpunkte (px)."""
@@ -300,7 +415,13 @@ class StudioModel(QObject):
             self.preview_text = dict(sample)
             self._set_dirty(True)
 
+    def set_splash_config(self, data: dict[str, Any]) -> None:
+        if data != self.splash_config:
+            self.splash_config = dict(data)
+            self._set_dirty(True)
+
     def mark_saved(self) -> None:
+        self.replaces_foreign = False
         self._set_dirty(False)
 
     # -- Projekt --------------------------------------------------------------------
@@ -320,7 +441,7 @@ class StudioModel(QObject):
                                           "(überschlagen) – dort die Ecken nachziehen.")
         sections = {**self.sections, EDITOR_SECTION: {
             "tool": "splash_studio", "radius": self.radius, "search": self.search,
-            "preview_text": self.preview_text,
+            "preview_text": self.preview_text, "splash_config": self.splash_config,
         }}
         return core.build_project(
             self.media_path, self.source_size, quads, self.keyframes,
@@ -328,12 +449,17 @@ class StudioModel(QObject):
         )
 
     def restore(self, project: SplashProject) -> None:
-        """Projekt zum geladenen Medium übernehmen. :raises ProjectError: passt nicht."""
+        """Projekt zum geladenen Medium übernehmen; gleiches Bild in anderer Größe wird umgerechnet.
+
+        :raises ProjectMismatch: andere Frames oder anderes Seitenverhältnis.
+        """
         if project.frame_count != self.frame_count:
-            raise ProjectError(f"Projekt hat {project.frame_count} Frames, das Medium {self.frame_count}")
-        if tuple(project.source_size) != tuple(self.source_size):
-            raise ProjectError(f"Projekt ist für {project.source_size}, das Medium hat {self.source_size}")
+            raise ProjectMismatch(project, f"Projekt hat {project.frame_count} Frames, das Medium {self.frame_count}")
         w, h = self.source_size
+        old_w, old_h = project.source_size
+        if abs((w / h) / (old_w / old_h) - 1) > 0.01:
+            raise ProjectMismatch(project, f"Projekt ist für {old_w}×{old_h} px, das Medium hat {w}×{h} px")
+        resized = (w, h) != (old_w, old_h)
         scale = np.array([w, h], dtype=float)
         self.keyframes = {k: np.array(q, dtype=float) * scale for k, q in project.surface.keyframes.items()}
         self.stored = np.array(project.surface.quads, dtype=float) * scale
@@ -345,9 +471,21 @@ class StudioModel(QObject):
         self.radius = int(editor.get("radius", core.CORNER_RADIUS))
         self.search = int(editor.get("search", core.CORNER_SEARCH))
         self.preview_text = dict(editor.get("preview_text") or {})
+        self.splash_config = dict(editor.get("splash_config") or {})
         self.sections = sections
+        if resized and self.shape.focal:
+            self.sections["shape"] = replace(self.shape, focal=self.shape.focal * w / old_w).to_dict()
         self.surface_version += 1
-        self._set_dirty(False)
+        self._set_dirty(resized)
+        self.changed.emit()
+
+    def adopt_settings(self, project: SplashProject) -> None:
+        """Aus einem Projekt, dessen Fläche nicht passt, Text und Look übernehmen."""
+        self.sections.update({k: project.sections[k] for k in ("text", "look") if k in project.sections})
+        editor = project.sections.get(EDITOR_SECTION) or {}
+        self.preview_text = dict(editor.get("preview_text") or {})
+        self.splash_config = dict(editor.get("splash_config") or {})
+        self._set_dirty(True)
         self.changed.emit()
 
     def load_project_file(self) -> SplashProject | None:
@@ -355,8 +493,10 @@ class StudioModel(QObject):
         path = self.project_file()
         if path is None or not path.is_file():
             return None
+        self.replaces_foreign = True      # bis es wirklich übernommen ist: beim Speichern sichern
         project = load_project(path)
         self.restore(project)
+        self.replaces_foreign = False
         return project
 
     # -- intern ---------------------------------------------------------------------
@@ -396,8 +536,3 @@ class StudioModel(QObject):
 
 def anchor_text(anchor: tuple[float, float] | None) -> str:
     return "Mitte der Fläche" if anchor is None else f"u={anchor[0]:.3f}, v={anchor[1]:.3f}"
-
-
-def sections_summary(sections: Mapping[str, Any]) -> str:
-    names = [k for k in sections if k != EDITOR_SECTION]
-    return ", ".join(names) if names else "–"
