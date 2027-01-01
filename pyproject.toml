@@ -29,6 +29,7 @@ classifiers = [
 
 [project.optional-dependencies]
 test = ["pytest>=8", "pytest-qt>=4.4"]
+build = ["pyinstaller>=6.22", "pywin32>=311"]      # AUTOBUILD.py
 
 [project.gui-scripts]
 splash-studio = "splash_studio.app:main"
@@ -49,7 +50,7 @@ version = { attr = "splash_studio.__version__" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-splash_studio = ["bake/fonts/*/*.ttf", "bake/fonts/*/OFL.txt"]
+splash_studio = ["bake/fonts/*/*.ttf", "bake/fonts/*/OFL.txt", "resources/*.ico"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

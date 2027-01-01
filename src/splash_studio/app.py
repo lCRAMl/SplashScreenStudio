@@ -22,11 +22,12 @@ import sys
 from pathlib import Path
 
 from PyQt6.QtCore import QTimer
+from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication, QMainWindow
 
+from splash_studio.build_info import APP_NAME, ICON_FILE
 from splash_studio.gui.media import absolute
 
-APP_NAME = "SplashScreenStudio"
 DEMO_NAME = "Gallery Downloader"
 DEMO_VERSION = "0.41"
 DEMO_MESSAGES = ["Lade Einstellungen …", "Verbinde …", "Bereit"]
@@ -42,6 +43,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--close-when-done", action="store_true", help="nach dem letzten Durchlauf schließen")
     parser.add_argument("--auto-close", type=int, metavar="MS", help="nach MS Millisekunden schließen")
     parser.add_argument("--message", action="store_true", help="Statuszeilen wie beim Programmstart zeigen")
+    parser.add_argument("--self-test", type=Path, metavar="DATEI", help=argparse.SUPPRESS)   # AUTOBUILD.py
     parser.add_argument("--no-host", action="store_true", help="ohne Host-Fenster, auf dem Bildschirm zentriert")
     return parser.parse_args(argv)
 
@@ -113,6 +115,11 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
+    app.setWindowIcon(QIcon(str(ICON_FILE)))
+    if args.self_test is not None:
+        from splash_studio.selftest import run
+
+        return run(args.self_test)
     if args.no_gui:
         return run_without_gui(args, app)
 

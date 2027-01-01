@@ -60,6 +60,7 @@ from splash_studio import tracking as core
 from splash_studio.bake import TECHNIQUES, Look, TextContent, TextSpec, suggested_settings
 from splash_studio.bake.settings import MIN_LEGIBLE_PX, legibility
 from splash_studio.bake.surface import SurfaceShape
+from splash_studio.build_info import load_build_info
 from splash_studio.video import is_video, needs_encoding
 
 from . import controls
@@ -119,6 +120,7 @@ class MainWindow(QMainWindow):
         self.library: list[Path] = saved or ([absolute(assets_dir)] if assets_dir.is_dir() else [])
         self._extra_media: list[Path] = []      # außerhalb der Bibliothek geöffnet
         self.work_root = work_dir
+        self._version = load_build_info().version
         self.show_after_load = False      # --show: Splash zeigen, sobald das Medium geladen ist
         self.last_status = ""
         self._bake_worker: BakeWorker | None = None
@@ -1468,7 +1470,7 @@ class MainWindow(QMainWindow):
     def _update_title(self) -> None:
         self._update_steps()
         name = self.model.media_path.name if self.model.media_path is not None else "kein Medium"
-        self.setWindowTitle(f"{TITLE} – {name}{' *' if self.model.dirty else ''}")
+        self.setWindowTitle(f"{TITLE} – {name}{' *' if self.model.dirty else ''} – {self._version}")
 
     def _refresh(self) -> None:
         model = self.model

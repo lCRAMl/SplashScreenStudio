@@ -120,7 +120,18 @@ splash-bake assets\splashvid\splash.splash.json --out build\assets\splashvid `
 
 **Verfolgung der Fläche:** Frame für Frame, gegen den Keyframe nachkorrigiert (keine Drift), verdeckte Ecken werden aus den drei sichtbaren geschätzt.
 
-## 7. Entwicklung
+## 7. EXE bauen
+
+```powershell
+pip install -e ".[build]"      # einmalig: PyInstaller, pywin32
+python AUTOBUILD.py
+```
+
+Erzeugt `output\SplashScreenStudio_<git-version>.exe` (eine Datei, Python ist nicht nötig) und legt die Startmenü-Verknüpfung „SplashScreenStudio“ an, die immer auf den neuesten Build zeigt. Aufbau wie `AUTOBUILD.py` im APIImageGenerator. Die Version kommt aus `git describe --tags`, ohne Tag aus `__version__`, Anzahl der Commits und Commit; sie steht im Fenstertitel. Nach dem Bauen prüft sich die EXE selbst (Schriften, MP4, Verfolgen, Export, Fenster) – erst danach wird die Verknüpfung umgestellt. `--no-shortcut` baut ohne Verknüpfung.
+
+Die Einstellungen teilen sich EXE und Quellcode (`%APPDATA%\SplashScreenStudio`). Die Befehle aus Abschnitt 6 gibt es nur mit der Python-Installation, auch das `AUTOBUILD.py` anderer Programme braucht sie.
+
+## 8. Entwicklung
 
 ```powershell
 pytest

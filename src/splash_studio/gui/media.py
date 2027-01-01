@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 from qt_splash.sources import png_sequence_files
+from splash_studio.build_info import program_dir
 from splash_studio.video import VIDEO_SUFFIXES
 
 MEDIA_SUFFIXES = frozenset({".webp", ".gif", ".png", ".jpg", ".jpeg", ".bmp"}) | VIDEO_SUFFIXES
@@ -16,8 +17,8 @@ def absolute(path: str | os.PathLike[str]) -> Path:
     return Path(os.path.abspath(path))
 
 
-# Werkstatt-Ordner im Repo (nicht in git); fertige Videos gehören ins jeweilige Programm
-ASSETS_DIR = absolute(Path(__file__).parent / "../../../assets")
+# Werkstatt-Ordner im Repo bzw. neben der EXE (nicht in git); fertige Videos gehören ins jeweilige Programm
+ASSETS_DIR = absolute(program_dir() / "assets")
 
 
 def find_media(root: Path) -> list[Path]:

@@ -105,3 +105,10 @@ def test_status_line_shows_long_messages(qtbot, tmp_path):
     assert win.status.text() == "Fläche verfolgt in 0,1 s · alles sicher"
     win.show_status("Achtung", level="warning")
     assert win.status.level() == "warning"
+
+
+def test_title_shows_the_version(qtbot, tmp_path):
+    from splash_studio import __version__
+
+    win = _window(qtbot, tmp_path / "leer")
+    assert win.windowTitle() == f"SplashScreenStudio – kein Medium – v{__version__} dev"

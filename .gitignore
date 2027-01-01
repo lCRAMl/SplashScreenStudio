@@ -5,6 +5,13 @@ __pycache__/
 build/
 dist/
 .venv/
+
+# AUTOBUILD.py: EXE, Arbeitsordner, Version des letzten Builds
+/output/
+/pyinstaller_build/
+/src/splash_studio/build_version.py
+*.spec
+
 venv/
 .pytest_cache/
 
