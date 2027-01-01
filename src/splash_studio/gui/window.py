@@ -18,6 +18,7 @@ Schritt „Fläche“
     Ecke ziehen             verschieben – der Frame wird Keyframe, das Tracking läuft neu
     Raute ziehen            Krümmung (Mitte der Ober- und Unterkante)
     K / Entf                Keyframe im aktuellen Frame setzen / löschen
+    V                       Ecke unter der Maus ist verdeckt / wieder sichtbar
     Umschalt + Ziehen       Anker des Texts beim Start ohne Build (auch in Schritt 4)
 
 Schritt „Text“
@@ -37,8 +38,8 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QThread, QTimer
-from PyQt6.QtGui import QAction, QCloseEvent, QDragEnterEvent, QDropEvent, QKeySequence
+from PyQt6.QtCore import QPointF, Qt, QThread, QTimer
+from PyQt6.QtGui import QAction, QCloseEvent, QCursor, QDragEnterEvent, QDropEvent, QKeySequence
 from PyQt6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
@@ -376,6 +377,22 @@ class MainWindow(QMainWindow):
         keys_layout.addWidget(clear_btn)
         layout.addWidget(keys)
 
+        hidden_box = controls.GroupBox("Verdeckte Ecken")
+        hidden_layout = QVBoxLayout(hidden_box)
+        row = QHBoxLayout()
+        self.hidden_checks = []
+        for corner in range(4):
+            check = controls.CheckBox(f"Ecke {corner + 1}")
+            check.setToolTip("Vor dieser Ecke steht etwas (Nummer wie im Bild). Sie wird nicht gesucht, sondern\n"
+                             "aus dem sichtbaren Teil der Fläche berechnet. Kurz: Maus auf die Ecke, Taste V.")
+            check.toggled.connect(lambda on, c=corner: self.model.set_hidden(c, on))
+            self.hidden_checks.append(check)
+            row.addWidget(check)
+        hidden_layout.addLayout(row)
+        hidden_layout.addWidget(_hint("Steht z. B. eine Schulter vor einer Ecke: Ecke dorthin setzen, wo sich die "
+                                      "verlängerten Kanten treffen würden, und hier ankreuzen. Gilt für das ganze Video."))
+        layout.addWidget(hidden_box)
+
         shape_box = controls.GroupBox("Form der Fläche")
         shape_form = controls.form(shape_box)
         self.curvature_spin = controls.DoubleSpinBox()
@@ -471,6 +488,7 @@ class MainWindow(QMainWindow):
         add("Abspielen", "Space", lambda: self.play_btn.toggle())
         add("Keyframe löschen", "Delete", self.delete_keyframe)
         add("Keyframe setzen", "K", self.pin_keyframe)
+        add("Ecke verdeckt", "V", self.toggle_hidden_corner)
         add("Einpassen", "F", self.view.fit)
         add("Ecken anklicken abbrechen", "Escape", self.model.cancel_collecting)
         add("Splash ohne gerechneten Text zeigen", "F5", self.show_splash)
@@ -766,7 +784,8 @@ class MainWindow(QMainWindow):
             return
         self._stop_tracking(keep_timer=True)
         self._generation += 1
-        worker = TrackWorker(self._generation, model.frames.gray, model.keyframes, model.radius, model.search)
+        worker = TrackWorker(self._generation, model.frames.gray, model.keyframes, model.radius, model.search,
+                             model.hidden)
         worker.progress.connect(self._on_progress)
         worker.done.connect(self._on_tracked)
         worker.failed.connect(lambda m: self.show_status(f"Tracking fehlgeschlagen: {m}", 8000))
@@ -1380,6 +1399,16 @@ class MainWindow(QMainWindow):
         if self.model.pin_keyframe(self.model.current):
             self.show_status(f"Keyframe in Frame {self.model.current} gesetzt", 4000)
 
+    def toggle_hidden_corner(self) -> None:
+        """V: Die Ecke unter der Maus ist verdeckt bzw. wieder sichtbar."""
+        corner = self.view.corner_at(QPointF(self.view.mapFromGlobal(QCursor.pos())))
+        if corner is None:
+            self.show_status("Maus auf eine Ecke halten und V drücken", 4000)
+            return
+        hidden = corner not in self.model.hidden
+        self.model.set_hidden(corner, hidden)
+        self.show_status(f"Ecke {corner + 1} " + ("ist verdeckt und wird berechnet" if hidden else "wird wieder gesucht"), 4000)
+
     def turn_surface(self) -> None:
         turned, curved = not self.model.mirrored(), self.model.shape.curved
         if self.model.turn_surface() and turned and curved:
@@ -1479,6 +1508,8 @@ class MainWindow(QMainWindow):
         if loaded:
             w, h = model.source_size
             self.media_info.setText(f"{model.media_path.name}\n{model.frame_count} Frames · {w}×{h} px")
+        for corner, check in enumerate(self.hidden_checks):
+            check.setChecked(corner in model.hidden)     # mit Signal: Das Kästchen zeichnet sich darüber neu
         keys = sorted(model.keyframes)
         self.keys_label.setText(
             f"{len(keys)} Keyframe(s): {', '.join(map(str, keys[:12]))}{' …' if len(keys) > 12 else ''}" if keys

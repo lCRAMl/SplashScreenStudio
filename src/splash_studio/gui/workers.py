@@ -39,17 +39,18 @@ class TrackWorker(QThread):
     failed = pyqtSignal(str)
 
     def __init__(
-        self, generation: int, gray: list[np.ndarray], keyframes: dict[int, np.ndarray], radius: int, search: int
+        self, generation: int, gray: list[np.ndarray], keyframes: dict[int, np.ndarray], radius: int, search: int,
+        hidden: frozenset[int] = frozenset(),
     ) -> None:
         super().__init__()
         self.generation = generation
         self._gray, self._keyframes = gray, {k: v.copy() for k, v in keyframes.items()}
-        self._radius, self._search = radius, search
+        self._radius, self._search, self._hidden = radius, search, hidden
 
     def run(self) -> None:
         try:
             result = core.track_corners(
-                self._gray, self._keyframes, radius=self._radius, search=self._search,
+                self._gray, self._keyframes, radius=self._radius, search=self._search, hidden=self._hidden,
                 progress=self.progress.emit, cancelled=self.isInterruptionRequested,
             )
         except core.Cancelled:

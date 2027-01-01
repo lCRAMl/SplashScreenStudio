@@ -78,6 +78,7 @@ class StudioModel(QObject):
         self.smoothing = 3
         self.radius = core.CORNER_RADIUS
         self.search = core.CORNER_SEARCH
+        self.hidden: frozenset[int] = frozenset()          # verdeckte Ecken: berechnen statt suchen
         self.anchor: tuple[float, float] | None = None     # Anker des Laufzeit-Texts (u, v); None = noch offen
         self.sections: dict[str, Any] = {}                 # weitere Projekt-Abschnitte (text, look …)
         self.legacy_track: TrackData | None = None         # alte .track.json: Textposition übernehmen
@@ -154,6 +155,7 @@ class StudioModel(QObject):
         self.preview_text, self.splash_config, self.replaces_foreign = {}, {}, False
         self.surface_version += 1
         self.smoothing, self.radius, self.search = 3, core.CORNER_RADIUS, core.CORNER_SEARCH
+        self.hidden = frozenset()
         self.legacy_track = self._read_legacy_track(media_path)
         self._set_dirty(False)
         self.changed.emit()
@@ -243,6 +245,7 @@ class StudioModel(QObject):
         if self.anchor is not None:       # Anker bleibt an derselben Stelle im Bild
             self.anchor = core.to_surface(quad[order], quad_point([tuple(p) for p in quad], *self.anchor))
         self.keyframes = {k: q[order] for k, q in self.keyframes.items()}
+        self.hidden = frozenset(order.index(c) for c in self.hidden)
         if self.stored is not None:
             self.stored = self.stored[:, order]
         if self.result is not None:
@@ -276,7 +279,7 @@ class StudioModel(QObject):
 
     def clear_keyframes(self) -> None:
         self.keyframes, self.result, self.stored, self.pending = {}, None, None, []
-        self.collecting = False
+        self.collecting, self.hidden = False, frozenset()
         self._touch()
 
     def set_result(self, result: core.QuadTrackResult | None) -> None:
@@ -295,6 +298,13 @@ class StudioModel(QObject):
     def set_tracking_options(self, radius: int, search: int) -> None:
         if (radius, search) != (self.radius, self.search):
             self.radius, self.search = radius, search
+            self._touch(tracking=bool(self.keyframes))
+
+    def set_hidden(self, corner: int, hidden: bool) -> None:
+        """Ecke (0–3) als verdeckt markieren: wird aus dem sichtbaren Rest der Fläche berechnet."""
+        changed = self.hidden | {corner} if hidden else self.hidden - {corner}
+        if changed != self.hidden:
+            self.hidden = changed
             self._touch(tracking=bool(self.keyframes))
 
     def set_anchor(self, anchor: tuple[float, float]) -> None:
@@ -441,6 +451,7 @@ class StudioModel(QObject):
                                           "(überschlagen) – dort die Ecken nachziehen.")
         sections = {**self.sections, EDITOR_SECTION: {
             "tool": "splash_studio", "radius": self.radius, "search": self.search,
+            "hidden_corners": sorted(self.hidden),
             "preview_text": self.preview_text, "splash_config": self.splash_config,
         }}
         return core.build_project(
@@ -470,6 +481,7 @@ class StudioModel(QObject):
         editor = sections.pop(EDITOR_SECTION, {}) or {}
         self.radius = int(editor.get("radius", core.CORNER_RADIUS))
         self.search = int(editor.get("search", core.CORNER_SEARCH))
+        self.hidden = frozenset(c for c in editor.get("hidden_corners") or () if c in (0, 1, 2, 3))
         self.preview_text = dict(editor.get("preview_text") or {})
         self.splash_config = dict(editor.get("splash_config") or {})
         self.sections = sections

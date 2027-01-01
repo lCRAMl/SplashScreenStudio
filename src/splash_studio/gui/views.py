@@ -27,6 +27,7 @@ from .model import StudioModel
 COLOR_OK = QColor("#3fb950")
 COLOR_LOW = QColor("#f85149")
 COLOR_KEY = QColor("#f2cc60")
+COLOR_HIDDEN = QColor("#ff9f43")
 COLOR_SURFACE = QColor("#58a6ff")
 COLOR_ANCHOR = QColor("#ff7ad9")
 COLOR_BEND = QColor("#39d3c3")
@@ -354,15 +355,21 @@ class FrameView(QWidget):
         # Fangbereich der Vorlage um jede Ecke (wie groß der Ausschnitt fürs Tracking ist)
         r = model.radius * self.scale()
         painter.setPen(QPen(QColor(255, 255, 255, 120 if is_key else 50), 1, Qt.PenStyle.DashLine))
-        for p in points:
-            painter.drawRect(QRectF(p.x() - r, p.y() - r, 2 * r, 2 * r))
+        for i, p in enumerate(points):
+            if i not in model.hidden:
+                painter.drawRect(QRectF(p.x() - r, p.y() - r, 2 * r, 2 * r))
 
         for i, p in enumerate(points):
             painter.setPen(QPen(QColor(0, 0, 0, 200), 1))
             painter.setBrush(COLOR_KEY if is_key else color)
+            label = str(i + 1)
+            if i in model.hidden:         # hohl und gestrichelt: hier wird nichts gesucht
+                painter.setPen(QPen(COLOR_HIDDEN, 2, Qt.PenStyle.DotLine))
+                painter.setBrush(QColor(0, 0, 0, 90))
+                label += " verdeckt"
             painter.drawEllipse(p, 5, 5)
             painter.setPen(QColor("#ffffff"))
-            painter.drawText(QRectF(p.x() + 6, p.y() - 18, 20, 16), Qt.AlignmentFlag.AlignLeft, str(i + 1))
+            painter.drawText(QRectF(p.x() + 6, p.y() - 18, 90, 16), Qt.AlignmentFlag.AlignLeft, label)
         for p in self.bend_points() or []:
             painter.setPen(QPen(QColor(0, 0, 0, 200), 1))
             painter.setBrush(COLOR_BEND)
