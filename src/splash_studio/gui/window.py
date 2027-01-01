@@ -30,8 +30,10 @@ Schritt „Text“
 from __future__ import annotations
 
 import hashlib
+import shutil
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -58,6 +60,7 @@ from splash_studio import tracking as core
 from splash_studio.bake import TECHNIQUES, Look, TextContent, TextSpec, suggested_settings
 from splash_studio.bake.settings import MIN_LEGIBLE_PX, legibility
 from splash_studio.bake.surface import SurfaceShape
+from splash_studio.video import is_video, needs_encoding
 
 from . import controls
 from .export_panel import ExportPanel
@@ -74,6 +77,7 @@ from .workers import (
     CurvatureWorker,
     ExportWorker,
     LoadWorker,
+    PlayableWorker,
     PreviewWorker,
     ThumbWorker,
     TrackWorker,
@@ -119,6 +123,9 @@ class MainWindow(QMainWindow):
         self.last_status = ""
         self._bake_worker: BakeWorker | None = None
         self._export_worker: ExportWorker | None = None
+        self._playable: tuple[Path, Path] | None = None       # MP4 und seine Bilder für die Splash-Vorschau
+        self._playable_worker: PlayableWorker | None = None
+        self._playable_then: Callable[[], None] | None = None
         self._exported: Path | None = None        # Ordner des letzten Exports dieses Mediums
         self._thumb_worker: ThumbWorker | None = None
         self._thumb_gen = 0
@@ -284,14 +291,14 @@ class MainWindow(QMainWindow):
         layout = QVBoxLayout(source)
         for text, tip, slot in (
             ("PNG-Ordner öffnen …", "Ordner mit nummerierten PNG-Frames aus dem Renderer (Strg+Umschalt+O)", self.open_folder_dialog),
-            ("Video oder Bild öffnen …", "Animiertes WebP, GIF oder ein Einzelbild (Strg+O)", self.open_media_dialog),
+            ("Video oder Bild öffnen …", "MP4, animiertes WebP, GIF oder ein Einzelbild (Strg+O)", self.open_media_dialog),
         ):
             button = controls.Button(text)
             button.setToolTip(tip)
             button.clicked.connect(slot)
             layout.addWidget(button)
-        layout.addWidget(_hint("PNG-Ordner funktionieren direkt in allen Schritten. Du musst vorher nichts umwandeln: "
-                               "Das Video entsteht erst am Ende in Schritt 4."))
+        layout.addWidget(_hint("PNG-Ordner und MP4 funktionieren direkt in allen Schritten. Du musst vorher nichts umwandeln: "
+                               "Das WebP entsteht erst am Ende in Schritt 4. Ohne Transparenz ist MP4 die kleinere Vorlage."))
         self.media_info = QLabel("Noch nichts geöffnet")
         self.media_info.setWordWrap(True)
         layout.addWidget(self.media_info)
@@ -625,7 +632,7 @@ class MainWindow(QMainWindow):
 
     def open_media_dialog(self) -> None:
         file, _ = QFileDialog.getOpenFileName(
-            self, "Medium öffnen", self._dialog_dir(), "Bilder und Animationen (*.webp *.gif *.png *.jpg *.jpeg *.bmp)"
+            self, "Medium öffnen", self._dialog_dir(), "Videos und Bilder (*.mp4 *.webp *.gif *.png *.jpg *.jpeg *.bmp)"
         )
         if file:
             self.open_media(absolute(file))
@@ -665,6 +672,9 @@ class MainWindow(QMainWindow):
     def _on_loaded(self, path: Path, stack: core.FrameStack) -> None:
         self.progress.setVisible(False)
         self._forget_analysis()
+        if self._playable is not None or self._playable_worker is not None:
+            self.splash_panel.close_splash()
+            self._forget_playable()
         self._suggest_curvature = self._shape_touched = False
         self.model.load(stack, path)
         self.view.fit()
@@ -692,7 +702,11 @@ class MainWindow(QMainWindow):
         self._load_look_settings()
         self._exported = None
         self.splash_panel.set_media(path)
-        self.export_panel.set_media(path, stack.source_size)
+        self._loading_config = True       # die Bildrate des MP4 ist keine Änderung am Projekt
+        try:
+            self.export_panel.set_media(path, stack.source_size)
+        finally:
+            self._loading_config = False
         self._load_splash_config()
         if self.tabs.currentWidget() is self.source_panel:
             self.tabs.setCurrentWidget(self.surface_panel)   # nächster Schritt
@@ -723,7 +737,7 @@ class MainWindow(QMainWindow):
         try:
             if model.splash_config:
                 panel.apply_config(config_from_dict(model.splash_config))
-            elif model.media_path.is_dir():
+            elif needs_encoding(model.media_path):
                 panel.png_fps.setValue(self.export_panel.fps_spin.value())
         except (TypeError, ValueError) as exc:
             panel.log(f"Splash-Einstellungen im Projekt ungültig, sie bleiben wie eingestellt: {exc}")
@@ -1119,6 +1133,8 @@ class MainWindow(QMainWindow):
         """F5: wie beim Start aus dem Quellcode – Laufzeit-Text, folgt dem aktuellen Stand der Fläche."""
         panel = self.splash_panel
         media = self.model.media_path
+        if not self._playable_ready(self.show_splash):
+            return
         tracking = None
         if media is not None and not panel.no_media.isChecked():
             if self.tracking_running():
@@ -1129,7 +1145,64 @@ class MainWindow(QMainWindow):
                 panel.log(f"Fläche ungültig, der Text folgt ihr nicht: {exc}")
             except ValueError:
                 pass                      # noch keine Fläche: wie im Programm (Projekt/.track.json daneben)
-        panel.show_splash(media, tracking=tracking, label="Laufzeit-Text")
+            if tracking is None and is_video(media):      # neben den Vorschau-Bildern liegt nichts
+                tracking = next((p for p in (project_path(media), sidecar_path(media)) if p.is_file()), None)
+        panel.show_splash(media, tracking=tracking, label="Laufzeit-Text", **self._playable_args())
+
+    # -- MP4 für die Splash-Vorschau
+
+    def _playable_ready(self, then: Callable[[], None]) -> bool:
+        """True: gleich zeigen. Sonst werden die Bilder des MP4 vorbereitet und danach ``then`` gerufen."""
+        media = self.model.media_path
+        if media is None or not is_video(media) or self.splash_panel.no_media.isChecked():
+            return True
+        if self._playable is not None and self._playable[0] == media:
+            return True
+        self._playable_then = then            # zuletzt gewünschte Vorschau
+        if self._playable_worker is not None:
+            return False
+        worker = PlayableWorker(media, self.work_dir(media) / "frames")
+        worker.progress.connect(self._on_playable_progress)
+        worker.done.connect(lambda w=worker: self._on_playable(w))
+        worker.failed.connect(lambda message: self.splash_panel.log(f"Vorschau nicht möglich: {message}"))
+        worker.finished.connect(lambda w=worker: self._on_playable_finished(w))
+        self._playable_worker = worker
+        self.progress.setVisible(True)
+        worker.start()
+        return False
+
+    def _playable_args(self) -> dict:
+        if self._playable is None or self._playable[0] != self.model.media_path:
+            return {}
+        return {"frames": self._playable[1], "fps": self.export_panel.source_fps}
+
+    def _on_playable_progress(self, done: int, total: int) -> None:
+        self._on_progress(done, total)
+        self.show_status(f"Video für die Vorschau vorbereiten {done}/{total}")
+
+    def _on_playable(self, worker: PlayableWorker) -> None:
+        if worker is self._playable_worker:
+            self._playable = (worker.media, worker.folder)
+
+    def _on_playable_finished(self, worker: PlayableWorker) -> None:
+        if worker is not self._playable_worker:
+            return                            # inzwischen ein anderes Medium offen
+        self._playable_worker = None
+        self.progress.setVisible(self.tracking_running() or self.analysis_running())
+        if self._playable is not None and self._playable_then is not None:
+            self._playable_then()
+
+    def _forget_playable(self) -> None:
+        """Vorschau-Bilder eines MP4 löschen – sie sind groß und schnell neu gemacht."""
+        folders = [self._playable[1]] if self._playable is not None else []
+        if self._playable_worker is not None:
+            worker, self._playable_worker = self._playable_worker, None
+            worker.requestInterruption()
+            worker.wait()
+            folders.append(worker.folder)
+        self._playable = self._playable_then = None
+        for folder in folders:
+            shutil.rmtree(folder, ignore_errors=True)
 
     def bake_running(self) -> bool:
         return self._bake_worker is not None and self._bake_worker.isRunning()
@@ -1143,6 +1216,8 @@ class MainWindow(QMainWindow):
         media = self.model.media_path
         if media is None:
             panel.log("Testlauf: erst ein Medium öffnen")
+            return
+        if not self._playable_ready(self.test_run):
             return
         if self.tracking_running():
             self.wait_for_tracking()
@@ -1191,7 +1266,7 @@ class MainWindow(QMainWindow):
         if not panel.use_overlay.isChecked():
             panel.log("use_overlay ist aus – der Splash zeichnet den Text zur Laufzeit")
         panel.show_splash(media, tracking=project_file, overlay=result.metadata, content=content,
-                          label="wie AUTOBUILD")
+                          label="wie AUTOBUILD", **self._playable_args())
 
     def _on_bake_failed(self, message: str) -> None:
         self.splash_panel.log(f"Testlauf fehlgeschlagen: {message}")
@@ -1486,6 +1561,7 @@ class MainWindow(QMainWindow):
         self._analysis_timer.stop()
         self._preview_timer.stop()
         self.splash_panel.shutdown()
+        self._forget_playable()
         for worker in [self._load_worker, self._track_worker, self._curvature_worker, self._analysis_worker, self._preview_worker,
                        self._bake_worker, self._export_worker, self._thumb_worker, *self._old_workers]:
             if worker is not None:

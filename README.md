@@ -40,11 +40,13 @@ Das Studio merkt sich Ordner der Bibliothek, Video-Optionen, zuletzt benutzte Or
 
 Vier Schritte, oben in der Leiste. Ein Haken heißt erledigt, darunter steht jeweils, was noch fehlt. „Weiter“ und „Zurück“ oder Strg+1 … Strg+4 wechseln den Schritt.
 
-**PNGs muss man vorher nicht umwandeln.** Ein Ordner mit PNG-Frames geht direkt durch alle Schritte; das Video entsteht erst am Ende beim Export.
+**PNGs und MP4 muss man vorher nicht umwandeln.** Beide gehen direkt durch alle Schritte; das WebP entsteht erst am Ende beim Export.
+
+**PNG-Ordner oder MP4?** Transparenz gibt es nur mit PNGs. Ohne transparente Stellen ist ein MP4 (H.264, hohe Bitrate) die viel kleinere Vorlage; der Text braucht keine Transparenz im Video, er liegt als Overlay darüber. Bildrate und Tempo kommen aus dem MP4, weniger „Bilder pro Sekunde“ lässt beim Export Frames weg. Sehr lange Videos lehnt das Studio ab (1920×1080: etwa 34 s bei 30 Bildern pro Sekunde). `qt_splash` spielt MP4 nicht ab; für die Splash-Vorschau legt das Studio die Bilder vorübergehend im Temp-Ordner ab.
 
 **Zahlen einstellen:** Feld (oder seinen Namen) anfassen und nach links oder rechts ziehen. Umschalt = fein, Strg = grob, Klick = Zahl tippen, Doppelklick auf den Namen = Standardwert.
 
-**1 Quelle:** PNG-Ordner, Video (WebP, GIF) oder Bild öffnen, auch per Drag & Drop. Darunter die *Bibliothek* mit allem aus den Ordnern, die man mit „Ordner +“ hinzufügt; „Ordner –“ nimmt den Ordner des gewählten Mediums wieder heraus, die Dateien bleiben. Liegt neben dem Medium ein Splash-Projekt, wird es geladen. Hat das Medium inzwischen eine andere Größe bei gleichem Format, wird es umgerechnet. Passt es gar nicht mehr (andere Frames, anderes Format), lassen sich Schrift und Look übernehmen; die Fläche setzt man neu, und das alte Projekt bleibt beim Speichern als `….splash.json.alt1` erhalten.
+**1 Quelle:** PNG-Ordner, Video (MP4, WebP, GIF) oder Bild öffnen, auch per Drag & Drop. Darunter die *Bibliothek* mit allem aus den Ordnern, die man mit „Ordner +“ hinzufügt; „Ordner –“ nimmt den Ordner des gewählten Mediums wieder heraus, die Dateien bleiben. Liegt neben dem Medium ein Splash-Projekt, wird es geladen. Hat das Medium inzwischen eine andere Größe bei gleichem Format, wird es umgerechnet. Passt es gar nicht mehr (andere Frames, anderes Format), lassen sich Schrift und Look übernehmen; die Fläche setzt man neu, und das alte Projekt bleibt beim Speichern als `….splash.json.alt1` erhalten.
 
 **2 Fläche:** In einem gut sichtbaren Frame die vier Ecken anklicken (Reihenfolge egal, das Studio sortiert sie aufrecht), das Tracking läuft im Hintergrund. Gut sind kleine, kontrastreiche Punkte wie Schrauben oder Kartenecken. Die Zeitleiste zeigt sichere (grün) und unsichere oder ungültige Frames (rot); dort eine Ecke oder die ganze Fläche ziehen, der Frame wird von selbst zum Keyframe („Keyframe hier setzen“ oder K hält die Lage unverändert fest). Mausrad auf der Zeitleiste wechselt den Frame. „Oben weiterdrehen“ macht die nächste Seite zur Oberkante. Mausrad im Bild zoomt, rechte Maustaste verschiebt, Umschalt + Ziehen setzt den Anker des Texts beim Start ohne Build, Strg+S (oder der Knopf oben rechts) speichert `<medium>.splash.json`. Eine vorhandene `.track.json` liefert die Textposition.
 
@@ -57,7 +59,7 @@ Im Bild ziehen: Rahmen = Zone verschieben, Ecken = Zone größer oder kleiner, r
 **4 Fertigstellen:**
 
 - **Splash ansehen:** *mit gerechnetem Text* (F6) wie im gebauten Programm, über denselben Weg wie der Build; die Dateien landen in `%TEMP%\qt_splash_studio`, ein zweiter Lauf mit gleichem Stand kommt aus dem Cache. *Ohne gerechneten Text* (F5) wie beim Start aus dem Quellcode. Beides mit dem aktuellen, auch ungespeicherten Stand.
-- **Video** (nur bei PNG-Ordnern): längste Seite, Bilder pro Sekunde, verlustfrei oder Qualität, Kompression, Wiederholungen.
+- **Video** (nur bei PNG-Ordnern und MP4): längste Seite, Bilder pro Sekunde, verlustfrei oder Qualität, Kompression, Wiederholungen. Encodiert wird auf mehreren Kernen gleichzeitig. Kompression 4 ist der Standard: 6 spart nur etwa 5 % und dauert bei transparenten Bildern oft 20-mal so lange.
 - **Projekt speichern:** Fläche, Text, Technik und Splash-Einstellungen in `<medium>.splash.json` neben dem Medium, zum Weiterarbeiten.
 - **Alles für den AUTOBUILD exportieren:** schreibt `<name>.webp` und `<name>.splash.json` in einen Ordner nach Wahl, z. B. `assets\splashvid` eines Programms; mehr braucht der Build nicht. Auf Wunsch kommt das gerechnete Overlay mit dem Beispieltext dazu. Vorhandene Dateien überschreibt das Studio nur nach Rückfrage, andere Programme ändert es nicht. Wird das Video kleiner oder fasst WebP gleiche Frames zusammen, passt der Export das Projekt an.
 - **Nur Video konvertieren:** geht auch ohne Fläche und Text.
@@ -130,5 +132,7 @@ pytest
 | `splash_studio.bake` | Analyse, Rendern, Schriften, Overlay |
 | `splash_studio.tracking` | Frames laden, Fläche verfolgen und glätten |
 | `splash_studio.convert` | PNG-Sequenz → WebP |
+| `splash_studio.video` | MP4 lesen: Frames, Zeiten, Farben |
+| `splash_studio.webp` | gleichzeitig encodierte WebP-Stücke zusammensetzen |
 | `splash_studio.export` | Video und Projekt für ein Programm schreiben |
 | `splash_studio.make_project` | Projekt ohne GUI |

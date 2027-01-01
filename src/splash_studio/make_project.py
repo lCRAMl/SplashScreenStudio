@@ -36,7 +36,7 @@ def _pair(text: str) -> tuple[float, float]:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("media", type=Path, help="Video (WebP/GIF) oder PNG-Ordner")
+    parser.add_argument("media", type=Path, help="Video (WebP/GIF/MP4) oder PNG-Ordner")
     parser.add_argument("--frame", type=int, required=True, help="Frame, in dem die Ecken gesetzt sind (ab 0)")
     parser.add_argument("--corners", type=_pair, nargs=4, required=True, metavar="X,Y",
                         help="vier Ecken in Pixeln: oben links, oben rechts, unten rechts, unten links")

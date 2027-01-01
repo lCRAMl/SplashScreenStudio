@@ -1,4 +1,4 @@
-"""PNG-Sequenz (mit Alpha-Kanal) → ein animiertes WebP.
+"""PNG-Sequenz (mit Alpha-Kanal) oder MP4 → ein animiertes WebP.
 
 Behält die Transparenz, auf Wunsch verkleinert (längste Seite), mit Fortschritt
 pro encodiertem Frame, Restzeit und Abbrechen. ``ConvertPanel`` ist die
@@ -8,10 +8,13 @@ Oberfläche dafür – im eigenen Fenster (``splash-convert``) und als Schritt
 
 from __future__ import annotations
 
+import io
 import math
 import os
+import queue
 import re
 import sys
+import threading
 import time
 from collections import deque
 from collections.abc import Callable, Sequence
@@ -19,6 +22,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import numpy as np
 from PIL import Image
 from PyQt6.QtCore import QThread, QTimer, Qt, pyqtSignal as Signal
 from PyQt6.QtGui import QCloseEvent
@@ -34,14 +38,16 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from . import webp
 from .gui import controls
 from .gui.settings import CONVERTER_DEFAULTS, StudioSettings
+from .video import check_length, is_video, read_video, resample, video_info
 
 # ───────────── Standardwerte ────────────────────────────────────────────────
 FPS         = CONVERTER_DEFAULTS["fps"]        # Wiedergabe-FPS  (Frame-Delay = 1000/FPS ms)
 QUALITY     = CONVERTER_DEFAULTS["quality"]    # 0–100  (85–92 ist meist optisch verlustfrei)
 LOSSLESS    = CONVERTER_DEFAULTS["lossless"]   # True = verlustfrei (größer, aber pixelgenau)
-METHOD      = CONVERTER_DEFAULTS["method"]     # 0–6  (6 = langsam aber beste Kompression)
+METHOD      = CONVERTER_DEFAULTS["method"]     # 0–6  (6 = etwa 5 % kleiner als 4, aber oft 20-mal langsamer)
 LOOP        = CONVERTER_DEFAULTS["loop"]       # 0 = Endlosschleife
 MAX_SIZE    = CONVERTER_DEFAULTS["max_size"]   # längste Seite in px, 0 = Originalgröße
 # ──────────────────────────────────────────────────────────────────────────────
@@ -52,6 +58,8 @@ ETA_WINDOW      = 40   # Restzeit aus der mittleren Dauer der letzten N Frames
 # dann bis zu 30 % zu niedrig; ab Frame 18 innerhalb von etwa ±7 %.
 ETA_MIN_FRAMES  = 18
 REFRESH_MS      = 500  # Anzeige zwischen zwei Frames weiterzählen
+CHUNK_LOSSY     = 8    # Frames je Stück beim gleichzeitigen Encodieren
+CHUNK_LOSSLESS  = 16
 LOG_STEPS       = 10   # Fortschritt beim Encodieren alle 10 % ins Log
 
 
@@ -73,7 +81,10 @@ def scaled_size(size: tuple[int, int], max_size: int) -> tuple[int, int]:
 
 
 def _load_frame(path: Path, max_size: int = 0) -> Image.Image:
-    image = Image.open(path).convert("RGBA")
+    return _scaled(Image.open(path).convert("RGBA"), max_size)
+
+
+def _scaled(image: Image.Image, max_size: int) -> Image.Image:
     target = scaled_size(image.size, max_size)
     if target != image.size:
         # vormultipliziert verkleinern: an transparenten Kanten keine Farbsäume
@@ -83,6 +94,11 @@ def _load_frame(path: Path, max_size: int = 0) -> Image.Image:
 
 def _worker_count() -> int:
     return os.cpu_count() or 4
+
+
+def _encoder_count() -> int:
+    """Zwei Kerne bleiben frei, damit Studio und Rechner bedienbar sind."""
+    return max(1, _worker_count() - 2)
 
 
 def format_duration(seconds: float) -> str:
@@ -241,37 +257,8 @@ def _unhook_frame_seek(frames: Sequence[Image.Image]) -> None:
         frame.__dict__.pop("seek", None)
 
 
-def convert(
-    src_folder: str,
-    dst_file: str,
-    fps: int = FPS,
-    quality: int = QUALITY,
-    lossless: bool = LOSSLESS,
-    method: int = METHOD,
-    loop: int = LOOP,
-    log: Callable[[str], None] = print,
-    progress: Callable[[str, int, int], None] | None = None,
-    should_cancel: Callable[[], bool] | None = None,
-    max_size: int = MAX_SIZE,
-) -> None:
-    """``max_size``: längste Seite in px; größere Frames werden beim Laden verkleinert (0 = Original).
-
-    progress(phase, current, total) wird optional aufgerufen:
-    phase="loading"  → current/total = geladene/gesamte Frames
-    phase="encoding" → current/total = encodierte/gesamte Frames
-    phase="done"     → current=total=1
-
-    should_cancel() wird nach jedem geladenen und jedem encodierten Frame abgefragt.
-    Liefert es True, bricht convert() mit ConversionCancelled ab. Geschrieben wird
-    zuerst in eine Temp-Datei neben dem Ziel; die Ziel-Datei wird erst ersetzt, wenn
-    das WebP komplett ist, und bleibt bei Abbruch oder Fehler unverändert.
-    """
-
-    def check_cancel() -> None:
-        if should_cancel is not None and should_cancel():
-            raise ConversionCancelled
-
-    folder = Path(src_folder)
+def _load_pngs(folder: Path, max_size: int, _fps: int, log, progress, check_cancel):  # noqa: ANN001, ANN202
+    """(Frames, Nummern der Quell-Frames, Originalgröße, Quelldateien) aus einem PNG-Ordner."""
     if not folder.is_dir():
         raise FileNotFoundError(f"Ordner nicht gefunden: {folder}")
 
@@ -281,7 +268,6 @@ def convert(
 
     total = len(files)
     workers = _worker_count()
-    run_start = time.monotonic()
     log(f"Lade {total} Frames aus {folder} (parallel, {workers} Threads) …")
 
     results: dict[int, Image.Image] = {}
@@ -305,12 +291,173 @@ def convert(
             raise
 
     frames = [results[i] for i in range(total)]
+    with Image.open(files[0]) as first:
+        original = first.size
+    return frames, list(range(total)), original, files
+
+
+def _load_video(path: Path, max_size: int, fps: int, log, progress, check_cancel):  # noqa: ANN001, ANN202
+    """Wie ``_load_pngs`` für ein MP4, umgerechnet auf ``fps``."""
+    info = video_info(path)
+    check_length(info)
+    log(f"Lade {path.name}: {info.frames} Frames mit {_decimal(info.fps)} Bildern pro Sekunde …")
+
+    def source():  # noqa: ANN202
+        for index, item in enumerate(read_video(path)):
+            check_cancel()
+            if progress:
+                progress("loading", index + 1, max(info.frames, index + 1))
+            yield item
+
+    if progress:
+        progress("loading", 0, info.frames)
+    frames, chosen = [], []
+    for index, rgb in resample(source(), info.fps, fps):
+        frames.append(_scaled(Image.fromarray(rgb).convert("RGBA"), max_size))
+        chosen.append(index)
+    return frames, chosen, (info.width, info.height), [path]
+
+
+def _chunk_ranges(total: int, lossless: bool) -> list[tuple[int, int]]:
+    """Stücke zum gleichzeitigen Encodieren.
+
+    WebP setzt ohnehin regelmäßig vollständige Bilder (verlustfrei seltener), deshalb wird die
+    Datei bei dieser Länge kaum größer. Feste Länge: gleiches Ergebnis auf jedem Rechner.
+    """
+    length = CHUNK_LOSSLESS if lossless else CHUNK_LOSSY
+    return [(start, min(start + length, total)) for start in range(0, total, length)]
+
+
+def _encode_chunk(frames: list[Image.Image], options: dict, loop: int, on_done: Callable[[], None],
+                  stop: threading.Event) -> bytes:
+    """Ein Stück als eigenes WebP; ``on_done()`` nach jedem fertigen Frame (aus diesem Thread)."""
+    done = 0
+
+    def on_frame(index: int) -> None:
+        nonlocal done
+        if stop.is_set():
+            raise ConversionCancelled
+        while done < index:                 # Pillows abschließendes seek() auf Frame 0 zählt nicht
+            done += 1
+            on_done()
+
+    if stop.is_set():
+        raise ConversionCancelled
+    buffer = io.BytesIO()
+    _hook_frame_seek(frames, on_frame)
+    try:
+        frames[0].save(buffer, format="WEBP", save_all=True, append_images=frames[1:], loop=loop,
+                       allow_mixed=False, **options)
+    finally:
+        _unhook_frame_seek(frames)
+    while done < len(frames):
+        done += 1
+        on_done()
+    return buffer.getvalue()
+
+
+def _first_frame(part: list[bytes], frames: list[Image.Image], start: int, options: dict) -> bytes:
+    """Erster Frame eines Stücks, so dass vom Bild davor nichts stehen bleibt.
+
+    Der Encoder lässt durchsichtige Ränder weg, weil er von einer leeren Fläche ausgeht. Hatte der
+    Frame davor dort noch etwas, wird dieses eine Bild in voller Größe encodiert.
+    """
+    alpha = np.array(frames[start - 1].getchannel("A"))
+    left, top, right, bottom = webp.frame_box(part[0])
+    alpha[top:bottom, left:right] = 0
+    if not alpha.any():
+        return webp.without_blending(part[0])
+    buffer = io.BytesIO()
+    still = {key: value for key, value in options.items() if key != "duration"}
+    frames[start].save(buffer, format="WEBP", **still)
+    return webp.still_frame(buffer.getvalue(), frames[start].size, webp.frame_duration(part[0]),
+                            dispose=webp.disposes(part[0]))
+
+
+def _encode(frames: list[Image.Image], options: dict, loop: int, on_frame: Callable[[], None],
+            check_cancel: Callable[[], None]) -> bytes:
+    """Alle Frames als animiertes WebP, auf mehreren Kernen. Die Rückrufe laufen im aufrufenden Thread."""
+    ranges = _chunk_ranges(len(frames), options["lossless"])
+    stop = threading.Event()
+    finished: queue.SimpleQueue[None] = queue.SimpleQueue()
+
+    with ThreadPoolExecutor(max_workers=min(_encoder_count(), len(ranges))) as pool:
+        jobs = [pool.submit(_encode_chunk, frames[a:b], options, loop, lambda: finished.put(None), stop)
+                for a, b in ranges]
+        try:
+            left = len(frames)
+            while left:
+                try:
+                    finished.get(timeout=0.1)
+                except queue.Empty:
+                    for job in jobs:        # Fehler sofort melden, nicht erst nach allen Stücken
+                        if job.done():
+                            job.result()
+                    check_cancel()
+                    continue
+                left -= 1
+                on_frame()
+            parts = [job.result() for job in jobs]
+            if len(parts) == 1:
+                return parts[0]
+
+            def prepared(index: int) -> list[bytes]:
+                (start, end), data = ranges[index], parts[index]
+                part = webp.animation_frames(data)
+                if not part:                # lauter gleiche Frames: Der Encoder macht daraus ein Standbild
+                    return [webp.still_frame(data, frames[0].size, (end - start) * options["duration"])]
+                return [_first_frame(part, frames, start, options), *part[1:]] if start else part
+
+            animation = [frame for part in pool.map(prepared, range(len(parts))) for frame in part]
+        except BaseException:
+            stop.set()
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+    return webp.assemble(animation, frames[0].size, alpha=any(map(webp.has_alpha, parts)), loop=loop)
+
+
+def convert(
+    src_folder: str,
+    dst_file: str,
+    fps: int = FPS,
+    quality: int = QUALITY,
+    lossless: bool = LOSSLESS,
+    method: int = METHOD,
+    loop: int = LOOP,
+    log: Callable[[str], None] = print,
+    progress: Callable[[str, int, int], None] | None = None,
+    should_cancel: Callable[[], bool] | None = None,
+    max_size: int = MAX_SIZE,
+) -> list[int]:
+    """PNG-Ordner oder MP4 → WebP. Liefert für jeden Frame die Nummer des Quell-Frames.
+
+    Bei einem MP4 bleibt das Tempo gleich: Weniger ``fps`` lässt Frames weg.
+    ``max_size``: längste Seite in px; größere Frames werden beim Laden verkleinert (0 = Original).
+
+    progress(phase, current, total) wird optional aufgerufen:
+    phase="loading"  → current/total = geladene/gesamte Frames
+    phase="encoding" → current/total = encodierte/gesamte Frames
+    phase="done"     → current=total=1
+
+    should_cancel() wird nach jedem geladenen und jedem encodierten Frame abgefragt.
+    Liefert es True, bricht convert() mit ConversionCancelled ab. Geschrieben wird
+    zuerst in eine Temp-Datei neben dem Ziel; die Ziel-Datei wird erst ersetzt, wenn
+    das WebP komplett ist, und bleibt bei Abbruch oder Fehler unverändert.
+    """
+
+    def check_cancel() -> None:
+        if should_cancel is not None and should_cancel():
+            raise ConversionCancelled
+
+    run_start = time.monotonic()
+    source = Path(src_folder)
+    load = _load_video if is_video(source) else _load_pngs
+    frames, chosen, original, files = load(source, max_size, fps, log, progress, check_cancel)
+    total = len(frames)
 
     load_seconds = time.monotonic() - run_start
     width, height = frames[0].size
     ram_mb = sum(f.width * f.height * 4 for f in frames) / 1024 / 1024
-    with Image.open(files[0]) as first:
-        original = first.size
     resized = f" (verkleinert von {original[0]}×{original[1]})" if original != (width, height) else ""
     log(
         f"{total} Frames geladen in {_short_seconds(load_seconds)} · "
@@ -328,47 +475,35 @@ def convert(
         f"Encodiere → {dst}  ({mode}, method={method}, fps={fps} "
         f"= {duration_ms} ms/Frame, loop={loop_text})"
     )
+    threads = min(_encoder_count(), len(_chunk_ranges(total, lossless)))
+    log(f"  auf {threads} Kernen gleichzeitig" if threads > 1 else "  auf einem Kern (zu wenige Frames zum Aufteilen)")
     log(f"  Zwischendatei: {tmp.name}, ersetzt die Ziel-Datei erst wenn alles fertig ist")
 
     encode_eta = EtaEstimator(total, time.monotonic())
     log_every = max(1, total // LOG_STEPS)
     encoded = 0
 
-    def on_frame(index: int) -> None:
+    def on_frame() -> None:
         nonlocal encoded
-        if index <= encoded:
-            return  # erster Frame, oder Pillows abschließendes seek() auf Frame 0
-        encoded = index
-        now = time.monotonic()
-        encode_eta.update(encoded, now)
-        if progress:
-            progress("encoding", encoded, total)
-        if encoded % log_every == 0:
-            log(_encode_log_line(encode_eta, now))
+        encoded += 1
+        if encoded < total:                 # der letzte zählt erst, wenn die Datei fertig ist
+            now = time.monotonic()
+            encode_eta.update(encoded, now)
+            if progress:
+                progress("encoding", encoded, total)
+            if encoded % log_every == 0:
+                log(_encode_log_line(encode_eta, now))
         check_cancel()
 
     if progress:
         progress("encoding", 0, total)
-    _hook_frame_seek(frames, on_frame)
+    options = {"duration": duration_ms, "quality": quality, "lossless": lossless, "method": method}
     try:
-        frames[0].save(
-            tmp,
-            save_all=True,
-            append_images=frames[1:],
-            format="WEBP",
-            duration=duration_ms,
-            loop=loop,
-            quality=quality,
-            lossless=lossless,
-            method=method,
-            allow_mixed=False,
-        )
+        tmp.write_bytes(_encode(frames, options, loop, on_frame, check_cancel))
         os.replace(tmp, dst)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-    finally:
-        _unhook_frame_seek(frames)
 
     finished = time.monotonic()
     encode_eta.update(total, finished)
@@ -383,13 +518,14 @@ def convert(
     src_bytes = sum(f.stat().st_size for f in files)
     dst_bytes = dst.stat().st_size
     log("")
-    log(f"PNG-Sequenz : {src_bytes / 1024 / 1024:8.2f} MB")
+    log(f"Vorlage     : {src_bytes / 1024 / 1024:8.2f} MB")
     log(f"WebP        : {dst_bytes / 1024 / 1024:8.2f} MB")
     log(f"Reduktion   : {(1 - dst_bytes / src_bytes) * 100:8.2f} %")
     log("")
     log(f"Laden       : {format_duration(load_seconds):>8}")
     log(f"Encodieren  : {format_duration(encode_seconds):>8}")
     log(f"Gesamt      : {format_duration(finished - run_start):>8}")
+    return chosen
 
 
 class ConvertWorker(QThread):
@@ -430,6 +566,17 @@ class ConvertWorker(QThread):
             self.cancelled.emit()
         except Exception as exc:  # noqa: BLE001
             self.failed.emit(str(exc))
+
+
+def describe_video(path: Path) -> str:
+    """Kurzinfo zu einem MP4: Anzahl, Größe, Bildrate, MB."""
+    try:
+        info = video_info(path)
+    except ValueError as exc:
+        return str(exc)
+    megabytes = path.stat().st_size / 1024 / 1024
+    return (f"{info.frames} Frames · {info.width}×{info.height} px · "
+            f"{_decimal(info.fps).removesuffix(',00')} Bilder/s · {_decimal(megabytes, 1)} MB")
 
 
 def describe_sequence(folder: Path) -> str:

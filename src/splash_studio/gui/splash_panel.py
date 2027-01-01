@@ -19,7 +19,7 @@ import logging
 import re
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 
 from PyQt6.QtCore import QObject, QSize, Qt, QThread, QTimer, pyqtSignal
@@ -36,6 +36,7 @@ from PyQt6.QtWidgets import (
 
 from qt_splash import SplashConfig, SplashLink, SplashScreen
 from splash_studio.bake import TextContent
+from splash_studio.video import is_video, video_info
 from qt_splash.buildinfo import detect
 from qt_splash.sources import fit_size, png_sequence_files
 
@@ -137,6 +138,13 @@ def describe_media(
         )
     if not path.is_file():
         return MediaInfo(path, "fehlt", error="Datei nicht gefunden")
+    if is_video(path):
+        try:
+            video = video_info(path)
+        except ValueError as exc:
+            return MediaInfo(path, "MP4", error=str(exc))
+        return MediaInfo(path, "Video (MP4), wird beim Export zu WebP", video.width, video.height, video.frames,
+                         duration_ms=video.duration_ms, file_bytes=path.stat().st_size)
 
     reader = QImageReader(str(path))
     if not reader.canRead():
@@ -791,7 +799,8 @@ class SplashPanel(QWidget):
         self._info_worker = None
         self._media_info = describe_media(path) if path is not None else None
         self.refresh_info()
-        if path is not None and self._media_info is not None and self._media_info.animated and not path.is_dir():
+        info = self._media_info
+        if info is not None and info.animated and info.duration_ms is None and not path.is_dir():
             worker = MediaInfoWorker(path)
             worker.ready.connect(self._on_media_info_ready)
             self._info_worker = worker
@@ -829,14 +838,19 @@ class SplashPanel(QWidget):
         overlay: Path | None = None,
         content: TextContent | None = None,
         label: str = "Laufzeit-Text",
+        frames: Path | None = None,
+        fps: int | None = None,
     ) -> SplashScreen | None:
         """Zeigt den Splash mit den aktuellen Einstellungen; ein offener wird sofort ersetzt.
 
         ``content``: fester Text (z. B. der, mit dem gerade das Overlay gerechnet wurde).
+        ``frames``, ``fps``: Ordner mit den Bildern von ``media``, falls qt_splash es nicht selbst abspielt (MP4).
         """
         self.refresh_info()
         try:
             cfg = self.current_config()
+            if fps is not None:
+                cfg = replace(cfg, png_fps=fps)
             content = content or self.content()
             link = self.current_link(content.link_text)
         except ValueError as exc:
@@ -846,7 +860,7 @@ class SplashPanel(QWidget):
         if self._splash is not None:
             self._splash.close()  # ohne Animation, damit der neue gleich erscheint
         if self.no_media.isChecked():
-            media = tracking = overlay = None
+            media = tracking = overlay = frames = None
         mode = DISPLAY_MODES[self.display_mode.currentIndex()][1]
         host = self.window()
         splash = SplashScreen(
@@ -854,7 +868,7 @@ class SplashPanel(QWidget):
             version=content.version,
             lines=content.lines,
             link=link,
-            animation=media,
+            animation=frames or media,
             tracking=tracking,
             overlay=overlay,
             config=cfg,

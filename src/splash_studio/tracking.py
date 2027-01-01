@@ -25,6 +25,7 @@ from scipy.signal import savgol_filter
 
 from qt_splash.project import Quad, SplashProject, SurfaceTrack
 from qt_splash.sources import png_sequence_files
+from splash_studio.video import check_length, is_video, read_video, video_info
 
 Point = tuple[float, float]
 Progress = Callable[[int, int], None]
@@ -68,7 +69,7 @@ def gray_array(image: QImage) -> np.ndarray:
 
 
 def _read_images(path: Path) -> Iterator[tuple[QImage, int, int]]:
-    """Liefert (Bild, Verzögerung in ms, Gesamtzahl) für Datei oder PNG-Ordner."""
+    """Liefert (Bild, Verzögerung in ms, Gesamtzahl) für Datei, MP4 oder PNG-Ordner."""
     if path.is_dir():
         files = png_sequence_files(path)
         if not files:
@@ -78,6 +79,14 @@ def _read_images(path: Path) -> Iterator[tuple[QImage, int, int]]:
             if image.isNull():
                 raise ValueError(f"PNG nicht lesbar: {file}")
             yield image, 0, len(files)
+        return
+    if is_video(path):
+        info = video_info(path)
+        check_length(info)
+        for index, (rgb, _time) in enumerate(read_video(path)):
+            h, w = rgb.shape[:2]
+            image = QImage(rgb.data, w, h, 3 * w, QImage.Format.Format_RGB888).copy()
+            yield image, round(1000 / info.fps), max(info.frames, index + 1)
         return
 
     reader = QImageReader(str(path))

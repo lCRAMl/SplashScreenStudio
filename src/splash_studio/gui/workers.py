@@ -150,6 +150,30 @@ class BakeWorker(QThread):
         self.done.emit(result)
 
 
+class PlayableWorker(QThread):
+    """Bereitet ein MP4 für die Splash-Vorschau auf, siehe ``splash_studio.video.write_playable``."""
+
+    progress = pyqtSignal(int, int)
+    done = pyqtSignal()
+    failed = pyqtSignal(str)
+
+    def __init__(self, media: Path, folder: Path) -> None:
+        super().__init__()
+        self.media, self.folder = media, folder
+
+    def run(self) -> None:
+        from splash_studio.video import write_playable
+
+        try:
+            finished = write_playable(self.media, self.folder, progress=self.progress.emit,
+                                      cancelled=self.isInterruptionRequested)
+        except Exception as exc:  # noqa: BLE001 – Meldung an die Oberfläche
+            self.failed.emit(str(exc))
+            return
+        if finished:
+            self.done.emit()
+
+
 class PreviewWorker(QThread):
     """Rechnet den Text in einen Frame. Der Renderer wird wiederverwendet, solange Text und Look gleich sind."""
 

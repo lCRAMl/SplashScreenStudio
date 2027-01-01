@@ -35,7 +35,7 @@ DEMO_MESSAGES = ["Lade Einstellungen …", "Verbinde …", "Bereit"]
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="splash-studio", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("media", nargs="?", type=Path, help="Video (WebP/GIF), Bild oder PNG-Ordner")
+    parser.add_argument("media", nargs="?", type=Path, help="Video (WebP/GIF/MP4), Bild oder PNG-Ordner")
     parser.add_argument("--show", action="store_true", help="im Studio den Splash zeigen, sobald das Medium geladen ist")
     parser.add_argument("--no-gui", action="store_true", help="ohne Studio, nur den Splash zeigen")
     parser.add_argument("--loop-count", type=int, metavar="N", help="Durchläufe: 0 = endlos (Standard), 1 = einmal")
@@ -108,6 +108,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if args.no_gui and args.media is None:
         raise SystemExit("--no-gui braucht ein MEDIUM, z. B.: splash-studio assets\\splash.webp --no-gui")
+    if args.no_gui and args.media.suffix.lower() == ".mp4":
+        raise SystemExit("--no-gui zeigt nur fertige Splash-Videos. Das MP4 erst im Studio öffnen und als WebP exportieren.")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName(APP_NAME)

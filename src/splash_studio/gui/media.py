@@ -1,4 +1,4 @@
-"""Medien finden: Videos, Bilder und PNG-Ordner unter assets/."""
+"""Medien finden: Videos (auch MP4), Bilder und PNG-Ordner unter assets/."""
 
 from __future__ import annotations
 
@@ -6,8 +6,9 @@ import os
 from pathlib import Path
 
 from qt_splash.sources import png_sequence_files
+from splash_studio.video import VIDEO_SUFFIXES
 
-MEDIA_SUFFIXES = frozenset({".webp", ".gif", ".png", ".jpg", ".jpeg", ".bmp"})
+MEDIA_SUFFIXES = frozenset({".webp", ".gif", ".png", ".jpg", ".jpeg", ".bmp"}) | VIDEO_SUFFIXES
 
 
 def absolute(path: str | os.PathLike[str]) -> Path:

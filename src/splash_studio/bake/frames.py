@@ -17,6 +17,7 @@ from PIL import Image
 
 from qt_splash.project import SplashProject
 from qt_splash.sources import png_sequence_files
+from splash_studio.video import is_video, read_video
 
 
 class BakeError(RuntimeError):
@@ -42,7 +43,7 @@ class FrameCrop:
 
 
 def read_frames(media: Path) -> Iterator[np.ndarray]:
-    """Alle Frames als RGBA (h, w, 4) uint8 – WebP/GIF-Animation, Einzelbild oder PNG-Ordner."""
+    """Alle Frames als RGBA (h, w, 4) uint8 – WebP/GIF-Animation, MP4, Einzelbild oder PNG-Ordner."""
     if media.is_dir():
         files = png_sequence_files(media)
         if not files:
@@ -50,6 +51,13 @@ def read_frames(media: Path) -> Iterator[np.ndarray]:
         for file in files:
             with Image.open(file) as image:
                 yield np.asarray(image.convert("RGBA"))
+        return
+    if is_video(media):
+        try:
+            for rgb, _time in read_video(media):
+                yield np.dstack([rgb, np.full(rgb.shape[:2], 255, np.uint8)])
+        except ValueError as exc:
+            raise BakeError(str(exc)) from exc
         return
     try:
         image = Image.open(media)

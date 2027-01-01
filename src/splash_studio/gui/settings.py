@@ -21,7 +21,7 @@ CONVERTER_DEFAULTS: dict[str, Any] = {
     "fps": 30,
     "quality": 80,
     "lossless": True,
-    "method": 6,
+    "method": 4,
     "loop": 0,
     "max_size": 0,           # längste Seite in px, 0 = Originalgröße
 }

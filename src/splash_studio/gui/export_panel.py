@@ -8,8 +8,9 @@ from PyQt6.QtCore import Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import QFileDialog, QHBoxLayout, QLabel, QProgressBar, QVBoxLayout, QWidget
 
-from splash_studio.convert import describe_sequence, scaled_size
+from splash_studio.convert import describe_sequence, describe_video, scaled_size
 from splash_studio.export import ExportResult, targets
+from splash_studio.video import is_video, needs_encoding, video_info
 
 from . import controls
 from .settings import StudioSettings
@@ -37,6 +38,7 @@ class ExportPanel(QWidget):
         self._media: Path | None = None
         self._size = (0, 0)
         self._folder: Path | None = None
+        self.source_fps: int | None = None       # Bildrate des MP4, sonst None
         options = settings.converter_options()
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -63,12 +65,12 @@ class ExportPanel(QWidget):
         self.quality_spin.setToolTip("85–92 sieht meist aus wie verlustfrei")
         self.method_spin = controls.SpinBox()
         self.method_spin.setRange(0, 6)
-        self.method_spin.setToolTip("0 = schnell, 6 = langsam, aber kleinste Datei")
+        self.method_spin.setToolTip("0 = schnell, 4 = empfohlen, 6 = etwa 5 % kleiner, aber viel langsamer")
         self.loop_spin = controls.SpinBox()
         self.loop_spin.setRange(0, 999)
         self.loop_spin.setSpecialValueText("endlos")
         for spin, key, default in ((self.size_spin, "max_size", 0), (self.fps_spin, "fps", 30),
-                                   (self.quality_spin, "quality", 80), (self.method_spin, "method", 6),
+                                   (self.quality_spin, "quality", 80), (self.method_spin, "method", 4),
                                    (self.loop_spin, "loop", 0)):
             spin.setDefault(default)
             spin.setValue(int(options[key]))
@@ -149,16 +151,35 @@ class ExportPanel(QWidget):
     def set_media(self, media: Path | None, size: tuple[int, int]) -> None:
         self._media, self._size = media, size
         self.name_edit.setText("" if media is None else media.name if media.is_dir() else media.stem)
-        sequence = media is not None and media.is_dir()
+        sequence = media is not None and needs_encoding(media)
+        self._set_source_fps(media)
         self.options_box.setVisible(sequence)
         self.video_btn.setVisible(sequence)
         for button in (self.export_btn, self.video_btn, self.save_btn):
             button.setEnabled(media is not None)
         self.result_label.setVisible(False)
         self.open_btn.setVisible(False)
-        self._sequence = describe_sequence(media) if sequence else ""
+        self._sequence = "" if not sequence else describe_video(media) if is_video(media) else describe_sequence(media)
         self._show_info()
         self._show_files()
+
+    def _set_source_fps(self, media: Path | None) -> None:
+        """Ein MP4 bringt seine Bildrate mit (mehr geht nicht); danach gilt wieder die gemerkte."""
+        fps = None
+        if media is not None and is_video(media):
+            try:
+                fps = max(1, round(video_info(media).fps))
+            except ValueError:
+                pass
+        if fps is not None:
+            self.fps_spin.setRange(1, fps)
+            self.fps_spin.setValue(fps)
+            self.fps_spin.setToolTip("Weniger Bilder pro Sekunde machen die Datei kleiner, das Tempo bleibt gleich")
+        elif self.source_fps is not None:
+            self.fps_spin.setRange(1, 120)
+            self.fps_spin.setValue(int(self.settings.converter_options()["fps"]))
+            self.fps_spin.setToolTip("")
+        self.source_fps = fps
 
     def options(self) -> dict:
         return {"fps": self.fps_spin.value(), "quality": self.quality_spin.value(),
@@ -178,7 +199,10 @@ class ExportPanel(QWidget):
                        overlay=self.overlay_check.isChecked() and not video_only)
 
     def remember(self) -> None:
-        self.settings.set_converter_options(self.options())
+        options = self.options()
+        if self.source_fps is not None:         # gilt nur für dieses MP4
+            options["fps"] = self.settings.converter_options()["fps"]
+        self.settings.set_converter_options(options)
         self.settings.set_last_dir("export", self.folder_edit.text().strip())
 
     # -- Ablauf ----------------------------------------------------------------------
@@ -222,7 +246,7 @@ class ExportPanel(QWidget):
     def _show_info(self, *_: object) -> None:
         if self._media is None:
             self.video_info.setText("Noch kein Medium geöffnet")
-        elif self._media.is_dir():
+        elif needs_encoding(self._media):
             w, h = scaled_size(self._size, self.size_spin.value())
             self.video_info.setText(f"{self._sequence}\nwird zu einem animierten WebP mit {w}×{h} px")
         else:
